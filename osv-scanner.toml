@@ -1,0 +1,6 @@
+# osv-scanner reads this file from the lockfile's directory. It reports every
+# unmaintained crate in Cargo.lock; deny.toml reports only direct dependencies.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "chrono is unmaintained, no patched version"

@@ -1,0 +1,1559 @@
+//! Thin first-party client for Hevy's public REST API.
+//!
+//! The API key is attached per request through [`HevyClient::with_api_key`].
+//! It is sent only as the `api-key` header and omitted from every `Debug`
+//! value and error message.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use reqwest::{Method, StatusCode};
+use rmcp::schemars;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use url::Url;
+
+const DEFAULT_PAGE: u32 = 1;
+/// Page size used when a caller omits `page_size`.
+pub const DEFAULT_PAGE_SIZE: u32 = 5;
+/// Hevy's largest `pageSize` for workouts, events, routines, folders and body
+/// measurements.
+pub const MAX_STANDARD_PAGE_SIZE: u32 = 10;
+/// Hevy's largest `pageSize` for exercise templates.
+pub const MAX_TEMPLATE_PAGE_SIZE: u32 = 100;
+/// Key under which a list result says how its paging request was adjusted.
+pub const PAGINATION_NOTE_KEY: &str = "pagination_note";
+const MAX_TEMPLATE_SEARCH_PAGES: u32 = 1_000;
+const TEMPLATE_CACHE_TTL: Duration = Duration::from_mins(5);
+const TEMPLATE_CACHE_KEYS: usize = 16;
+const TEMPLATE_CACHE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ERROR_BYTES: usize = 4096;
+
+#[derive(Default)]
+struct TemplateCache {
+    generation: u64,
+    entries: HashMap<[u8; 32], (Instant, Arc<Vec<Value>>)>,
+}
+
+#[derive(Debug, Error)]
+pub enum HevyError {
+    #[error("hevy_api_key_missing")]
+    ApiKeyMissing,
+    #[error("invalid Hevy request: {0}")]
+    InvalidInput(String),
+    #[error("hevy_api_key_rejected")]
+    Unauthorized,
+    #[error("Hevy resource not found")]
+    NotFound,
+    #[error("Hevy resource conflict")]
+    Conflict,
+    #[error("Hevy API rate limit exceeded")]
+    RateLimited,
+    #[error("Hevy API returned HTTP {status}")]
+    Upstream {
+        status: u16,
+        message: Option<String>,
+    },
+    #[error("Hevy API transport failed")]
+    Transport(#[source] reqwest::Error),
+    #[error("Hevy API returned invalid JSON")]
+    InvalidJson(#[source] serde_json::Error),
+    #[error("Hevy API returned an invalid response: {0}")]
+    InvalidResponse(&'static str),
+    #[error("could not serialize Hevy request")]
+    Serialization(#[source] serde_json::Error),
+}
+
+impl HevyError {
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::ApiKeyMissing => "hevy_api_key_missing",
+            Self::InvalidInput(_) => "hevy_invalid_input",
+            Self::Unauthorized => "hevy_api_key_rejected",
+            Self::NotFound => "hevy_not_found",
+            Self::Conflict => "hevy_conflict",
+            Self::RateLimited => "hevy_rate_limited",
+            Self::Upstream { .. } => "hevy_upstream_error",
+            Self::Transport(_) => "hevy_transport_error",
+            Self::InvalidJson(_) | Self::InvalidResponse(_) => "hevy_invalid_response",
+            Self::Serialization(_) => "hevy_serialization_error",
+        }
+    }
+
+    /// Whether Hevy may have carried out the request despite this error.
+    pub fn outcome_unknown(&self) -> bool {
+        match self {
+            Self::Transport(error) => !error.is_connect(),
+            Self::InvalidJson(_) => true,
+            Self::Upstream { status, .. } => *status >= 500,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct HevyClient {
+    http: reqwest::Client,
+    base_url: Url,
+    api_key: Option<String>,
+    templates: Arc<Mutex<TemplateCache>>,
+}
+
+impl std::fmt::Debug for HevyClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HevyClient")
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish_non_exhaustive()
+    }
+}
+
+impl HevyClient {
+    pub fn new(base_url: &str) -> anyhow::Result<Self> {
+        let mut base_url = Url::parse(base_url)?;
+        anyhow::ensure!(
+            matches!(base_url.scheme(), "http" | "https") && base_url.host_str().is_some(),
+            "Hevy base URL must be an absolute http(s) URL"
+        );
+        if !base_url.path().ends_with('/') {
+            let path = format!("{}/", base_url.path());
+            base_url.set_path(&path);
+        }
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            // reqwest would resend `api-key` to another host and turn a
+            // redirected write into a GET.
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("hevy-mcp/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Self {
+            http,
+            base_url,
+            api_key: None,
+            templates: Arc::default(),
+        })
+    }
+
+    /// Clone the shared HTTP client and base URL with one request's Hevy key.
+    #[must_use]
+    pub fn with_api_key(&self, key: &str) -> Self {
+        Self {
+            http: self.http.clone(),
+            base_url: self.base_url.clone(),
+            api_key: (!key.trim().is_empty()).then(|| key.to_owned()),
+            templates: Arc::clone(&self.templates),
+        }
+    }
+
+    pub async fn user_info(&self) -> Result<Value, HevyError> {
+        self.get_json("v1/user/info", Vec::new()).await
+    }
+
+    pub async fn list_workouts(
+        &self,
+        page: Option<u32>,
+        page_size: Option<u32>,
+    ) -> Result<Value, HevyError> {
+        let (query, note) = pagination_query(page, page_size, MAX_STANDARD_PAGE_SIZE);
+        self.get_json("v1/workouts", query)
+            .await
+            .map(|value| with_pagination_note(value, note))
+    }
+
+    pub async fn get_workout(&self, workout_id: &str) -> Result<Value, HevyError> {
+        validate_id(workout_id, "workout_id")?;
+        self.get_json(&format!("v1/workouts/{workout_id}"), Vec::new())
+            .await
+    }
+
+    pub async fn create_workout(&self, workout: &WorkoutInput) -> Result<Value, HevyError> {
+        workout.validate()?;
+        self.post_json("v1/workouts", &json!({ "workout": workout }))
+            .await
+    }
+
+    pub async fn update_workout(
+        &self,
+        workout_id: &str,
+        workout: &WorkoutInput,
+    ) -> Result<Value, HevyError> {
+        validate_id(workout_id, "workout_id")?;
+        workout.validate()?;
+        self.put_json(
+            &format!("v1/workouts/{workout_id}"),
+            &json!({ "workout": workout }),
+        )
+        .await
+    }
+
+    pub async fn count_workouts(&self) -> Result<Value, HevyError> {
+        self.get_json("v1/workouts/count", Vec::new()).await
+    }
+
+    pub async fn list_workout_events(
+        &self,
+        since: Option<&str>,
+        page: Option<u32>,
+        page_size: Option<u32>,
+    ) -> Result<Value, HevyError> {
+        let (mut query, note) = pagination_query(page, page_size, MAX_STANDARD_PAGE_SIZE);
+        if let Some(since) = nonempty_optional(since, "since")? {
+            query.push(("since".to_owned(), since.to_owned()));
+        }
+        self.get_json("v1/workouts/events", query)
+            .await
+            .map(|value| with_pagination_note(value, note))
+    }
+
+    pub async fn list_routines(
+        &self,
+        page: Option<u32>,
+        page_size: Option<u32>,
+    ) -> Result<Value, HevyError> {
+        let (query, note) = pagination_query(page, page_size, MAX_STANDARD_PAGE_SIZE);
+        self.get_json("v1/routines", query)
+            .await
+            .map(|value| with_pagination_note(value, note))
+    }
+
+    pub async fn get_routine(&self, routine_id: &str) -> Result<Value, HevyError> {
+        validate_id(routine_id, "routine_id")?;
+        self.get_json(&format!("v1/routines/{routine_id}"), Vec::new())
+            .await
+    }
+
+    pub async fn create_routine(&self, routine: &RoutineInput) -> Result<Value, HevyError> {
+        routine.validate()?;
+        self.post_json("v1/routines", &json!({ "routine": routine }))
+            .await
+    }
+
+    pub async fn update_routine(
+        &self,
+        routine_id: &str,
+        routine: &RoutineInput,
+    ) -> Result<Value, HevyError> {
+        validate_id(routine_id, "routine_id")?;
+        routine.validate()?;
+        self.put_json(
+            &format!("v1/routines/{routine_id}"),
+            &json!({ "routine": routine }),
+        )
+        .await
+    }
+
+    pub async fn list_exercise_templates(
+        &self,
+        page: Option<u32>,
+        page_size: Option<u32>,
+    ) -> Result<Value, HevyError> {
+        let (query, note) = pagination_query(page, page_size, MAX_TEMPLATE_PAGE_SIZE);
+        self.get_json("v1/exercise_templates", query)
+            .await
+            .map(|value| with_pagination_note(value, note))
+    }
+
+    pub async fn search_exercise_templates(
+        &self,
+        search: &str,
+        page: Option<u32>,
+        page_size: Option<u32>,
+    ) -> Result<Value, HevyError> {
+        let search = search.to_lowercase();
+        let words: Vec<&str> = search
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        if words.is_empty() || search.len() > 256 {
+            return Err(HevyError::InvalidInput(
+                "query must contain a letter or digit and at most 256 bytes".to_owned(),
+            ));
+        }
+        let Paging {
+            page,
+            page_size,
+            note,
+        } = pagination(page, page_size, MAX_TEMPLATE_PAGE_SIZE);
+        let templates = self.search_templates().await?;
+        let matches: Vec<Value> = templates
+            .iter()
+            .filter(|template| words.iter().all(|word| template_matches(template, word)))
+            .cloned()
+            .collect();
+
+        let total = matches.len();
+        let page_size_usize = usize::try_from(page_size).unwrap_or(usize::MAX);
+        let start = usize::try_from(page.saturating_sub(1))
+            .unwrap_or(usize::MAX)
+            .saturating_mul(page_size_usize);
+        let page_matches: Vec<Value> = matches
+            .into_iter()
+            .skip(start)
+            .take(page_size_usize)
+            .collect();
+        let page_count = total.div_ceil(page_size_usize);
+        Ok(with_pagination_note(
+            json!({
+                "page": page,
+                "page_count": page_count,
+                "total_count": total,
+                "exercise_templates": page_matches,
+            }),
+            note,
+        ))
+    }
+
+    fn template_cache_key(&self) -> Result<[u8; 32], HevyError> {
+        let key = self.api_key.as_deref().ok_or(HevyError::ApiKeyMissing)?;
+        Ok(Sha256::digest(key.as_bytes()).into())
+    }
+
+    /// Cache complete successful lists only, isolated by the full key digest.
+    /// No lock is held over an upstream request and errors are never cached.
+    async fn search_templates(&self) -> Result<Arc<Vec<Value>>, HevyError> {
+        let key = self.template_cache_key()?;
+        let generation = {
+            let mut cache = self
+                .templates
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache
+                .entries
+                .retain(|_, (created, _)| created.elapsed() < TEMPLATE_CACHE_TTL);
+            if let Some((_, templates)) = cache.entries.get(&key) {
+                return Ok(Arc::clone(templates));
+            }
+            cache.generation
+        };
+        let mut templates = Vec::new();
+        let mut bytes = 0;
+        for api_page in 1..=MAX_TEMPLATE_SEARCH_PAGES {
+            let response = self
+                .list_exercise_templates(Some(api_page), Some(MAX_TEMPLATE_PAGE_SIZE))
+                .await?;
+            bytes += response.to_string().len();
+            let page = response
+                .get("exercise_templates")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    HevyError::InvalidResponse("Hevy response omitted exercise_templates")
+                })?;
+            templates.extend(page.iter().cloned());
+            let page_count = response
+                .get("page_count")
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or(api_page);
+            if page.is_empty() && api_page < page_count {
+                return Err(HevyError::InvalidResponse(
+                    "empty non-final exercise template page",
+                ));
+            }
+            if api_page >= page_count {
+                let templates = Arc::new(templates);
+                let mut cache = self
+                    .templates
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if bytes <= TEMPLATE_CACHE_BYTES && cache.generation == generation {
+                    if cache.entries.len() >= TEMPLATE_CACHE_KEYS {
+                        // Bounded memory even when callers rotate arbitrary bearer values.
+                        cache.entries.clear();
+                    }
+                    cache
+                        .entries
+                        .insert(key, (Instant::now(), Arc::clone(&templates)));
+                }
+                drop(cache);
+                return Ok(templates);
+            }
+        }
+        Err(HevyError::InvalidInput(
+            "exercise template result exceeded safety page limit".to_owned(),
+        ))
+    }
+
+    pub async fn get_exercise_template(
+        &self,
+        exercise_template_id: &str,
+    ) -> Result<Value, HevyError> {
+        validate_id(exercise_template_id, "exercise_template_id")?;
+        self.get_json(
+            &format!("v1/exercise_templates/{exercise_template_id}"),
+            Vec::new(),
+        )
+        .await
+    }
+
+    pub async fn create_exercise_template(
+        &self,
+        body: &CreateExerciseTemplateBody,
+    ) -> Result<Value, HevyError> {
+        body.validate()?;
+        let key = self.template_cache_key()?;
+        let result = self.post_json("v1/exercise_templates", body).await;
+        // Also after an error: Hevy may have stored the template.
+        let mut cache = self
+            .templates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.entries.remove(&key);
+        drop(cache);
+        result
+    }
+
+    pub async fn list_routine_folders(
+        &self,
+        page: Option<u32>,
+        page_size: Option<u32>,
+    ) -> Result<Value, HevyError> {
+        let (query, note) = pagination_query(page, page_size, MAX_STANDARD_PAGE_SIZE);
+        self.get_json("v1/routine_folders", query)
+            .await
+            .map(|value| with_pagination_note(value, note))
+    }
+
+    pub async fn get_routine_folder(&self, folder_id: u64) -> Result<Value, HevyError> {
+        self.get_json(&format!("v1/routine_folders/{folder_id}"), Vec::new())
+            .await
+    }
+
+    pub async fn create_routine_folder(
+        &self,
+        body: &CreateRoutineFolderBody,
+    ) -> Result<Value, HevyError> {
+        if body.routine_folder.title.trim().is_empty() {
+            return Err(HevyError::InvalidInput(
+                "routine folder title must not be empty".to_owned(),
+            ));
+        }
+        self.post_json("v1/routine_folders", body).await
+    }
+
+    pub async fn get_exercise_history(
+        &self,
+        exercise_template_id: &str,
+        start_date: Option<&str>,
+        end_date: Option<&str>,
+    ) -> Result<Value, HevyError> {
+        validate_id(exercise_template_id, "exercise_template_id")?;
+        let mut query = Vec::new();
+        if let Some(start_date) = nonempty_optional(start_date, "start_date")? {
+            query.push(("start_date".to_owned(), start_date.to_owned()));
+        }
+        if let Some(end_date) = nonempty_optional(end_date, "end_date")? {
+            query.push(("end_date".to_owned(), end_date.to_owned()));
+        }
+        self.get_json(
+            &format!("v1/exercise_history/{exercise_template_id}"),
+            query,
+        )
+        .await
+    }
+
+    pub async fn list_body_measurements(
+        &self,
+        page: Option<u32>,
+        page_size: Option<u32>,
+    ) -> Result<Value, HevyError> {
+        let (query, note) = pagination_query(page, page_size, MAX_STANDARD_PAGE_SIZE);
+        self.get_json("v1/body_measurements", query)
+            .await
+            .map(|value| with_pagination_note(value, note))
+    }
+
+    pub async fn get_body_measurement(&self, date: &str) -> Result<Value, HevyError> {
+        validate_date(date)?;
+        self.get_json(&format!("v1/body_measurements/{date}"), Vec::new())
+            .await
+    }
+
+    pub async fn create_body_measurement(
+        &self,
+        body: &BodyMeasurementInput,
+    ) -> Result<Value, HevyError> {
+        validate_date(&body.date)?;
+        self.post_json("v1/body_measurements", body).await
+    }
+
+    pub async fn update_body_measurement(
+        &self,
+        date: &str,
+        body: &UpdateBodyMeasurementInput,
+    ) -> Result<Value, HevyError> {
+        validate_date(date)?;
+        self.put_json(&format!("v1/body_measurements/{date}"), body)
+            .await
+    }
+
+    async fn get_json(&self, path: &str, query: Vec<(String, String)>) -> Result<Value, HevyError> {
+        self.request_json(Method::GET, path, query, None).await
+    }
+
+    async fn post_json<T: Serialize + Sync>(
+        &self,
+        path: &str,
+        body: &T,
+    ) -> Result<Value, HevyError> {
+        let body = serde_json::to_value(body).map_err(HevyError::Serialization)?;
+        self.request_json(Method::POST, path, Vec::new(), Some(body))
+            .await
+    }
+
+    async fn put_json<T: Serialize + Sync>(
+        &self,
+        path: &str,
+        body: &T,
+    ) -> Result<Value, HevyError> {
+        let body = serde_json::to_value(body).map_err(HevyError::Serialization)?;
+        self.request_json(Method::PUT, path, Vec::new(), Some(body))
+            .await
+    }
+
+    async fn request_json(
+        &self,
+        method: Method,
+        path: &str,
+        query: Vec<(String, String)>,
+        body: Option<Value>,
+    ) -> Result<Value, HevyError> {
+        let api_key = self.api_key.as_deref().ok_or(HevyError::ApiKeyMissing)?;
+        let url = self
+            .base_url
+            .join(path)
+            .map_err(|error| HevyError::InvalidInput(error.to_string()))?;
+        let mut request = self
+            .http
+            .request(method, url)
+            .header("api-key", api_key)
+            .query(&query);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let mut response = request.send().await.map_err(HevyError::Transport)?;
+        let status = response.status();
+        if !status.is_success() {
+            let mut error = map_status(status);
+            if let HevyError::Upstream { message, .. } = &mut error {
+                // Read a bounded JSON diagnostic, never a raw HTML/proxy body.
+                let mut bytes = Vec::new();
+                while let Ok(Some(chunk)) = response.chunk().await {
+                    if bytes.len() + chunk.len() > MAX_ERROR_BYTES {
+                        bytes.clear();
+                        break;
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                *message = upstream_message(&bytes, api_key);
+            }
+            return Err(error);
+        }
+        let bytes = response.bytes().await.map_err(HevyError::Transport)?;
+        if bytes.is_empty() {
+            return Ok(json!({ "ok": true }));
+        }
+        serde_json::from_slice(&bytes).map_err(HevyError::InvalidJson)
+    }
+}
+
+fn map_status(status: StatusCode) -> HevyError {
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => HevyError::Unauthorized,
+        StatusCode::NOT_FOUND => HevyError::NotFound,
+        StatusCode::CONFLICT => HevyError::Conflict,
+        StatusCode::TOO_MANY_REQUESTS => HevyError::RateLimited,
+        _ => HevyError::Upstream {
+            status: status.as_u16(),
+            message: None,
+        },
+    }
+}
+
+/// Expose only a short top-level diagnostic, with the request key redacted.
+fn upstream_message(bytes: &[u8], api_key: &str) -> Option<String> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let message = value
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("error").and_then(Value::as_str))?;
+    let normalized: String = message.chars().filter(|c| !c.is_control()).collect();
+    let redacted = normalized.replace(api_key, "<redacted>");
+    // Even a caller whose key is a substring of the redaction marker must
+    // never receive that literal key through diagnostics.
+    if redacted.contains(api_key) {
+        return None;
+    }
+    let message: String = redacted.chars().take(512).collect();
+    (!message.trim().is_empty()).then_some(message)
+}
+
+/// A page request after it has been brought inside Hevy's limits.
+#[derive(Debug, PartialEq, Eq)]
+struct Paging {
+    page: u32,
+    page_size: u32,
+    /// Set when the request was adjusted, so the caller learns what it got.
+    note: Option<String>,
+}
+
+/// Bring `page` and `page_size` inside Hevy's limits instead of refusing them.
+///
+/// An out-of-range value is a model asking for "more" or "the first page" in
+/// the wrong units, and refusing it costs a turn and teaches nothing. The
+/// input schema already states the bounds; this clamps whatever still arrives
+/// and says so in the result.
+fn pagination(page: Option<u32>, page_size: Option<u32>, max_page_size: u32) -> Paging {
+    let mut notes = Vec::new();
+    let requested_page = page.unwrap_or(DEFAULT_PAGE);
+    let page = requested_page.max(1);
+    if page != requested_page {
+        notes.push("pages start at 1; page 0 was read as page 1".to_owned());
+    }
+    let requested_size = page_size.unwrap_or(DEFAULT_PAGE_SIZE);
+    let page_size = requested_size.clamp(1, max_page_size);
+    if requested_size > max_page_size {
+        notes.push(format!(
+            "page_size {requested_size} is above Hevy's maximum of {max_page_size}; \
+             returned {max_page_size} per page, request page={} for the next ones",
+            page.saturating_add(1)
+        ));
+    } else if requested_size == 0 {
+        notes.push("page_size 0 was read as 1".to_owned());
+    }
+    Paging {
+        page,
+        page_size,
+        note: (!notes.is_empty()).then(|| notes.join("; ")),
+    }
+}
+
+fn pagination_query(
+    page: Option<u32>,
+    page_size: Option<u32>,
+    max_page_size: u32,
+) -> (Vec<(String, String)>, Option<String>) {
+    let paging = pagination(page, page_size, max_page_size);
+    (
+        vec![
+            ("page".to_owned(), paging.page.to_string()),
+            ("pageSize".to_owned(), paging.page_size.to_string()),
+        ],
+        paging.note,
+    )
+}
+
+/// Attach the paging note, when there is one, to a list result object.
+fn with_pagination_note(mut value: Value, note: Option<String>) -> Value {
+    if let (Some(note), Some(object)) = (note, value.as_object_mut()) {
+        object.insert(PAGINATION_NOTE_KEY.to_owned(), Value::String(note));
+    }
+    value
+}
+
+fn validate_id(value: &str, field: &str) -> Result<(), HevyError> {
+    if value.is_empty()
+        || value.len() > 128
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(HevyError::InvalidInput(format!(
+            "{field} must be a non-empty Hevy identifier"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_date(date: &str) -> Result<(), HevyError> {
+    let bytes = date.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+    {
+        return Err(HevyError::InvalidInput(
+            "date must use YYYY-MM-DD".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn nonempty_optional<'a>(
+    value: Option<&'a str>,
+    field: &str,
+) -> Result<Option<&'a str>, HevyError> {
+    match value {
+        Some(value) if value.trim().is_empty() => Err(HevyError::InvalidInput(format!(
+            "{field} must not be empty"
+        ))),
+        other => Ok(other),
+    }
+}
+
+fn template_matches(template: &Value, needle: &str) -> bool {
+    ["title", "primary_muscle_group", "equipment_category"]
+        .into_iter()
+        .filter_map(|field| template.get(field).and_then(Value::as_str))
+        .chain(
+            template
+                .get("secondary_muscle_groups")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .any(|value| value.to_lowercase().contains(needle))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkoutSetType {
+    Warmup,
+    Normal,
+    Failure,
+    Dropset,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkoutSetInput {
+    #[serde(rename = "type")]
+    #[schemars(rename = "type")]
+    pub set_type: WorkoutSetType,
+    pub weight_kg: Option<f64>,
+    pub reps: Option<u32>,
+    pub distance_meters: Option<u32>,
+    pub duration_seconds: Option<u32>,
+    pub custom_metric: Option<f64>,
+    /// Null or one of 6, 7, 7.5, 8, 8.5, 9, 9.5, 10.
+    pub rpe: Option<f64>,
+}
+
+impl WorkoutSetInput {
+    fn validate(&self) -> Result<(), HevyError> {
+        const ALLOWED_RPE: &[f64] = &[6.0, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0];
+        if let Some(rpe) = self.rpe
+            && !ALLOWED_RPE.contains(&rpe)
+        {
+            return Err(HevyError::InvalidInput(
+                "rpe must be null or one of 6, 7, 7.5, 8, 8.5, 9, 9.5, 10".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkoutExerciseInput {
+    /// Required ID returned by list/search/get exercise template tools.
+    pub exercise_template_id: String,
+    /// Exercises with the same value form a superset. A record you read may call it
+    /// `supersets_id`; send that value here.
+    pub superset_id: Option<u32>,
+    pub notes: Option<String>,
+    pub sets: Vec<WorkoutSetInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkoutInput {
+    pub title: String,
+    pub description: Option<String>,
+    /// ISO 8601 with offset, e.g. 2026-10-24T18:00:00+08:00.
+    pub start_time: String,
+    /// ISO 8601 with offset, e.g. 2026-10-24T19:00:00+08:00.
+    pub end_time: String,
+    /// When updating, ask the user if `get_workout` did not return it.
+    pub is_private: bool,
+    pub exercises: Vec<WorkoutExerciseInput>,
+}
+
+impl WorkoutInput {
+    fn validate(&self) -> Result<(), HevyError> {
+        if self.title.trim().is_empty() {
+            return Err(HevyError::InvalidInput(
+                "workout title must not be empty".to_owned(),
+            ));
+        }
+        if self.start_time.trim().is_empty() || self.end_time.trim().is_empty() {
+            return Err(HevyError::InvalidInput(
+                "workout start_time and end_time must not be empty".to_owned(),
+            ));
+        }
+        for exercise in &self.exercises {
+            validate_id(&exercise.exercise_template_id, "exercise_template_id")?;
+            for set in &exercise.sets {
+                set.validate()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RepRangeInput {
+    pub start: Option<u32>,
+    pub end: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineSetInput {
+    #[serde(rename = "type")]
+    #[schemars(rename = "type")]
+    pub set_type: WorkoutSetType,
+    pub weight_kg: Option<f64>,
+    pub reps: Option<u32>,
+    pub distance_meters: Option<u32>,
+    pub duration_seconds: Option<u32>,
+    pub custom_metric: Option<f64>,
+    pub rep_range: Option<RepRangeInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineExerciseInput {
+    /// Required ID returned by list/search/get exercise template tools.
+    pub exercise_template_id: String,
+    /// Exercises with the same value form a superset. A record you read may call it
+    /// `supersets_id`; send that value here.
+    pub superset_id: Option<u32>,
+    pub rest_seconds: Option<u32>,
+    pub notes: Option<String>,
+    pub sets: Vec<RoutineSetInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineInput {
+    pub title: String,
+    pub folder_id: Option<u64>,
+    pub notes: Option<String>,
+    pub exercises: Vec<RoutineExerciseInput>,
+}
+
+impl RoutineInput {
+    fn validate(&self) -> Result<(), HevyError> {
+        if self.title.trim().is_empty() {
+            return Err(HevyError::InvalidInput(
+                "routine title must not be empty".to_owned(),
+            ));
+        }
+        for exercise in &self.exercises {
+            validate_id(&exercise.exercise_template_id, "exercise_template_id")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomExerciseType {
+    WeightReps,
+    RepsOnly,
+    BodyweightReps,
+    BodyweightAssistedReps,
+    Duration,
+    WeightDuration,
+    DistanceDuration,
+    ShortDistanceWeight,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MuscleGroup {
+    Abdominals,
+    Shoulders,
+    Biceps,
+    Triceps,
+    Forearms,
+    Quadriceps,
+    Hamstrings,
+    Calves,
+    Glutes,
+    Abductors,
+    Adductors,
+    Lats,
+    UpperBack,
+    Traps,
+    LowerBack,
+    Chest,
+    Cardio,
+    Neck,
+    FullBody,
+    Other,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EquipmentCategory {
+    None,
+    Barbell,
+    Dumbbell,
+    Kettlebell,
+    Machine,
+    Plate,
+    ResistanceBand,
+    Suspension,
+    Other,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CustomExerciseInput {
+    pub title: String,
+    pub exercise_type: CustomExerciseType,
+    pub equipment_category: EquipmentCategory,
+    pub muscle_group: MuscleGroup,
+    pub other_muscles: Vec<MuscleGroup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CreateExerciseTemplateBody {
+    pub exercise: CustomExerciseInput,
+}
+
+impl CreateExerciseTemplateBody {
+    fn validate(&self) -> Result<(), HevyError> {
+        if self.exercise.title.trim().is_empty() {
+            return Err(HevyError::InvalidInput(
+                "exercise title must not be empty".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RoutineFolderInput {
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CreateRoutineFolderBody {
+    pub routine_folder: RoutineFolderInput,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BodyMeasurementInput {
+    pub date: String,
+    #[serde(flatten)]
+    pub measurements: UpdateBodyMeasurementInput,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateBodyMeasurementInput {
+    pub weight_kg: Option<f64>,
+    pub lean_mass_kg: Option<f64>,
+    pub fat_percent: Option<f64>,
+    pub neck_cm: Option<f64>,
+    pub shoulder_cm: Option<f64>,
+    pub chest_cm: Option<f64>,
+    pub left_bicep_cm: Option<f64>,
+    pub right_bicep_cm: Option<f64>,
+    pub left_forearm_cm: Option<f64>,
+    pub right_forearm_cm: Option<f64>,
+    pub abdomen: Option<f64>,
+    pub waist: Option<f64>,
+    pub hips: Option<f64>,
+    pub left_thigh: Option<f64>,
+    pub right_thigh: Option<f64>,
+    pub left_calf: Option<f64>,
+    pub right_calf: Option<f64>,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn workout_and_routine_writes_send_official_wrappers_and_fields() {
+        use wiremock::matchers::body_json;
+        let server = MockServer::start().await;
+        let workout = json!({
+            "title": "Fixture", "description": null,
+            "start_time": "2026-10-24T01:00:00Z", "end_time": "2026-10-24T02:00:00Z",
+            "is_private": true,
+            "exercises": [{"exercise_template_id": "fixture-template", "superset_id": null,
+                "notes": "test", "sets": [{"type": "normal", "weight_kg": 20.0, "reps": 5,
+                "distance_meters": null, "duration_seconds": null, "custom_metric": null, "rpe": 8.0}]}]
+        });
+        let routine = json!({
+            "title": "Fixture", "folder_id": 7, "notes": null,
+            "exercises": [{"exercise_template_id": "fixture-template", "superset_id": null,
+                "rest_seconds": 90, "notes": null, "sets": [{"type": "normal", "weight_kg": 20.0,
+                "reps": null, "distance_meters": null, "duration_seconds": null,
+                "custom_metric": null, "rep_range": {"start": 5, "end": 8}}]}]
+        });
+        for (verb, route, body) in [
+            ("POST", "/v1/workouts", json!({"workout": workout})),
+            (
+                "PUT",
+                "/v1/workouts/fixture-workout",
+                json!({"workout": workout}),
+            ),
+            ("POST", "/v1/routines", json!({"routine": routine})),
+            (
+                "PUT",
+                "/v1/routines/fixture-routine",
+                json!({"routine": routine}),
+            ),
+        ] {
+            Mock::given(method(verb))
+                .and(path(route))
+                .and(header("api-key", "fixture-key"))
+                .and(body_json(body))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = HevyClient::new(&server.uri())
+            .unwrap()
+            .with_api_key("fixture-key");
+        let workout = serde_json::from_value(workout).unwrap();
+        let routine = serde_json::from_value(routine).unwrap();
+        client.create_workout(&workout).await.unwrap();
+        client
+            .update_workout("fixture-workout", &workout)
+            .await
+            .unwrap();
+        client.create_routine(&routine).await.unwrap();
+        client
+            .update_routine("fixture-routine", &routine)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn history_and_folder_requests_use_official_routes_and_queries() {
+        use wiremock::matchers::body_json;
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/exercise_history/fixture-template"))
+            .and(header("api-key", "fixture-key"))
+            .and(query_param("start_date", "2026-10-01"))
+            .and(query_param("end_date", "2026-10-24"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"exercise_history": []})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/routine_folders"))
+            .and(header("api-key", "fixture-key"))
+            .and(query_param("page", "2"))
+            .and(query_param("pageSize", "10"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"routine_folders": []})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/routine_folders/7"))
+            .and(header("api-key", "fixture-key"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"routine_folder": {"id": 7}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/routine_folders"))
+            .and(header("api-key", "fixture-key"))
+            .and(body_json(json!({"routine_folder": {"title": "Fixture"}})))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(json!({"routine_folder": {"id": 7}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri())
+            .unwrap()
+            .with_api_key("fixture-key");
+        client
+            .get_exercise_history("fixture-template", Some("2026-10-01"), Some("2026-10-24"))
+            .await
+            .unwrap();
+        client
+            .list_routine_folders(Some(2), Some(10))
+            .await
+            .unwrap();
+        client.get_routine_folder(7).await.unwrap();
+        client
+            .create_routine_folder(
+                &serde_json::from_value(json!({"routine_folder": {"title": "Fixture"}})).unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn template_search_pages_locally_and_reuses_only_the_same_keys_complete_list() {
+        let server = MockServer::start().await;
+        for (page, templates) in [
+            (1, json!([{"id": "a", "title": "Bench press"}])),
+            (
+                2,
+                json!([{"id": "b", "title": "Incline bench press"}, {"id": "c", "title": "Squat"}]),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path("/v1/exercise_templates"))
+                .and(header("api-key", "key-a"))
+                .and(query_param("page", page.to_string()))
+                .and(query_param("pageSize", "100"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"page_count": 2, "exercise_templates": templates})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/v1/exercise_templates"))
+            .and(header("api-key", "key-b"))
+            .and(query_param("page", "1"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"page_count": 1, "exercise_templates": []})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let shared = HevyClient::new(&server.uri()).unwrap();
+        let result = shared
+            .with_api_key("key-a")
+            .search_exercise_templates("BENCH", Some(2), Some(1))
+            .await
+            .unwrap();
+        assert_eq!(result["total_count"], 2);
+        assert_eq!(result["page_count"], 2);
+        assert_eq!(result["exercise_templates"][0]["id"], "b");
+        let result = shared
+            .with_api_key("key-a")
+            .search_exercise_templates("squat", None, None)
+            .await
+            .unwrap();
+        assert_eq!(result["exercise_templates"][0]["id"], "c");
+        let result = shared
+            .with_api_key("key-b")
+            .search_exercise_templates("bench", None, None)
+            .await
+            .unwrap();
+        assert_eq!(result["total_count"], 0);
+        assert!(matches!(
+            shared.search_exercise_templates("bench", None, None).await,
+            Err(HevyError::ApiKeyMissing)
+        ));
+    }
+
+    #[tokio::test]
+    async fn template_search_matches_words_in_any_order_and_field() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/exercise_templates"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "page_count": 1,
+                "exercise_templates": [{
+                    "title": "Bench Press (Barbell)",
+                    "secondary_muscle_groups": ["upper_back"]
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri()).unwrap().with_api_key("key");
+        for (query, hits) in [
+            ("barbell bench press", 1),
+            ("bench upper back", 1),
+            ("bench dumbbell", 0),
+        ] {
+            let result = client.search_exercise_templates(query, None, None).await;
+            assert_eq!(result.unwrap()["total_count"], hits, "{query}");
+        }
+        assert!(matches!(
+            client.search_exercise_templates("(", None, None).await,
+            Err(HevyError::InvalidInput(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn template_cache_expires_and_even_a_failed_creation_invalidates_only_that_key() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/exercise_templates"))
+            .and(header("api-key", "key"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"page_count": 1, "exercise_templates": []})),
+            )
+            .expect(3)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/exercise_templates"))
+            .and(header("api-key", "other"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"page_count": 1, "exercise_templates": []})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/exercise_templates"))
+            .respond_with(ResponseTemplate::new(504))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri()).unwrap().with_api_key("key");
+        client
+            .search_exercise_templates("test", None, None)
+            .await
+            .unwrap();
+        {
+            let mut cache = client.templates.lock().unwrap();
+            for (created, _) in cache.entries.values_mut() {
+                *created = Instant::now().checked_sub(TEMPLATE_CACHE_TTL).unwrap();
+            }
+        }
+        client
+            .search_exercise_templates("test", None, None)
+            .await
+            .unwrap();
+        let other = client.with_api_key("other");
+        other
+            .search_exercise_templates("test", None, None)
+            .await
+            .unwrap();
+        client.create_exercise_template(&serde_json::from_value(json!({"exercise": {
+            "title": "Fixture", "exercise_type": "weight_reps", "equipment_category": "barbell",
+            "muscle_group": "chest", "other_muscles": []
+        }})).unwrap()).await.unwrap_err();
+        for client in [client, other] {
+            client
+                .search_exercise_templates("test", None, None)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn template_cache_never_masks_upstream_errors_or_caches_partial_lists() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/exercise_templates"))
+            .and(query_param("page", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"page_count": 2, "exercise_templates": [{"title": "bench"}]}),
+            ))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/exercise_templates"))
+            .and(query_param("page", "2"))
+            .respond_with(ResponseTemplate::new(429))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri()).unwrap().with_api_key("key");
+        for _ in 0..2 {
+            assert!(matches!(
+                client.search_exercise_templates("bench", None, None).await,
+                Err(HevyError::RateLimited)
+            ));
+        }
+        assert!(client.templates.lock().unwrap().entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn empty_non_final_template_pages_are_errors_and_not_cached() {
+        let server = MockServer::start().await;
+        for (page, templates) in [(1, json!([{"title": "Bench"}])), (2, json!([]))] {
+            Mock::given(method("GET"))
+                .and(path("/v1/exercise_templates"))
+                .and(query_param("page", page.to_string()))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"page_count": 3, "exercise_templates": templates})),
+                )
+                .expect(2)
+                .mount(&server)
+                .await;
+        }
+        let client = HevyClient::new(&server.uri()).unwrap().with_api_key("key");
+        for _ in 0..2 {
+            assert!(matches!(
+                client.search_exercise_templates("bench", None, None).await,
+                Err(HevyError::InvalidResponse(_))
+            ));
+        }
+        assert!(client.templates.lock().unwrap().entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn oversized_template_lists_are_not_retained() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET")).and(path("/v1/exercise_templates"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"page_count": 1, "exercise_templates": [{"title": "Bench", "notes": "x".repeat(TEMPLATE_CACHE_BYTES)}]})))
+            .expect(2).mount(&server).await;
+        let client = HevyClient::new(&server.uri()).unwrap().with_api_key("key");
+        for _ in 0..2 {
+            let result = client
+                .search_exercise_templates("bench", None, None)
+                .await
+                .unwrap();
+            assert_eq!(result["total_count"], 1);
+        }
+        assert!(client.templates.lock().unwrap().entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn template_cache_retains_a_bounded_number_of_keys() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/exercise_templates"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"page_count": 1, "exercise_templates": []})),
+            )
+            .expect(u64::try_from(TEMPLATE_CACHE_KEYS + 1).unwrap())
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri()).unwrap();
+        for key in 0..=TEMPLATE_CACHE_KEYS {
+            client
+                .with_api_key(&format!("key-{key}"))
+                .search_exercise_templates("bench", None, None)
+                .await
+                .unwrap();
+        }
+        assert!(client.templates.lock().unwrap().entries.len() <= TEMPLATE_CACHE_KEYS);
+    }
+
+    #[tokio::test]
+    async fn list_workouts_uses_api_key_and_official_query_names() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/workouts"))
+            .and(header("api-key", "test-hevy-key"))
+            .and(query_param("page", "2"))
+            .and(query_param("pageSize", "10"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "page": 2,
+                "page_count": 3,
+                "workouts": [{"id": "workout-1", "title": "Leg Day"}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = HevyClient::new(&server.uri())
+            .unwrap()
+            .with_api_key("test-hevy-key");
+        let response = client.list_workouts(Some(2), Some(10)).await.unwrap();
+
+        assert_eq!(response["workouts"][0]["id"], "workout-1");
+    }
+
+    #[tokio::test]
+    async fn oversized_page_size_is_clamped_and_noted_not_refused() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/workouts"))
+            .and(query_param("page", "1"))
+            .and(query_param("pageSize", "10"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "page": 1,
+                "page_count": 9,
+                "workouts": [{"id": "workout-1"}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = HevyClient::new(&server.uri())
+            .unwrap()
+            .with_api_key("test-hevy-key");
+        let response = client.list_workouts(Some(1), Some(50)).await.unwrap();
+
+        assert_eq!(response["workouts"][0]["id"], "workout-1");
+        let note = response[PAGINATION_NOTE_KEY].as_str().unwrap();
+        assert!(note.contains("page_size 50"), "{note}");
+        assert!(note.contains("maximum of 10"), "{note}");
+        assert!(note.contains("page=2"), "{note}");
+    }
+
+    #[tokio::test]
+    async fn in_range_paging_carries_no_note() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/body_measurements"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "page": 1,
+                "page_count": 1,
+                "body_measurements": []
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = HevyClient::new(&server.uri())
+            .unwrap()
+            .with_api_key("test-hevy-key");
+        let response = client
+            .list_body_measurements(Some(1), Some(10))
+            .await
+            .unwrap();
+
+        assert!(response.get(PAGINATION_NOTE_KEY).is_none());
+    }
+
+    #[test]
+    fn pagination_clamps_every_bound() {
+        assert_eq!(
+            pagination(None, None, MAX_STANDARD_PAGE_SIZE),
+            Paging {
+                page: 1,
+                page_size: DEFAULT_PAGE_SIZE,
+                note: None
+            }
+        );
+        let zero = pagination(Some(0), Some(0), MAX_STANDARD_PAGE_SIZE);
+        assert_eq!((zero.page, zero.page_size), (1, 1));
+        let note = zero.note.unwrap();
+        assert!(note.contains("page 0"), "{note}");
+        assert!(note.contains("page_size 0"), "{note}");
+        let big = pagination(Some(3), Some(500), MAX_TEMPLATE_PAGE_SIZE);
+        assert_eq!((big.page, big.page_size), (3, MAX_TEMPLATE_PAGE_SIZE));
+        assert!(big.note.unwrap().contains("page=4"));
+        let at_max = pagination(
+            Some(2),
+            Some(MAX_STANDARD_PAGE_SIZE),
+            MAX_STANDARD_PAGE_SIZE,
+        );
+        assert_eq!(at_max.note, None);
+    }
+
+    #[tokio::test]
+    async fn user_info_uses_first_party_endpoint() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/user/info"))
+            .and(header("api-key", "test-hevy-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": {"id": "hevy-user", "name": "Alice"}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = HevyClient::new(&server.uri())
+            .unwrap()
+            .with_api_key("test-hevy-key");
+        let response = client.user_info().await.unwrap();
+
+        assert_eq!(response["data"]["id"], "hevy-user");
+    }
+
+    #[tokio::test]
+    async fn redirects_are_errors_and_never_forward_the_key() {
+        let server = MockServer::start().await;
+        let target = MockServer::start().await;
+        Mock::given(path("/v1/routine_folders"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", target.uri()))
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri()).unwrap().with_api_key("key");
+        let body = serde_json::from_value(json!({"routine_folder": {"title": "Fixture"}})).unwrap();
+        assert!(matches!(
+            client.create_routine_folder(&body).await,
+            Err(HevyError::Upstream { status: 302, .. })
+        ));
+        assert!(target.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn missing_key_is_structured_and_does_not_block_construction() {
+        let client = HevyClient::new("https://api.hevyapp.com").unwrap();
+        let error = client.list_workouts(None, None).await.unwrap_err();
+        assert_eq!(error.code(), "hevy_api_key_missing");
+        assert_eq!(error.to_string(), "hevy_api_key_missing");
+    }
+
+    #[test]
+    fn rejects_a_base_url_that_is_not_absolute_http() {
+        for url in ["api.hevyapp.com", "ftp://api.hevyapp.com"] {
+            assert!(HevyClient::new(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn debug_redacts_api_key() {
+        let client = HevyClient::new("https://api.hevyapp.com")
+            .unwrap()
+            .with_api_key("never-print-this-key");
+        let debug = format!("{client:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("never-print-this-key"));
+    }
+
+    /// serde does not document `deny_unknown_fields` together with the
+    /// `flatten` in `BodyMeasurementInput` as supported.
+    #[test]
+    fn write_inputs_reject_unknown_fields() {
+        let create = |field: &str| {
+            serde_json::from_value::<BodyMeasurementInput>(json!({"date": "2026-10-24", field: 80}))
+        };
+        assert_eq!(create("waist").unwrap().measurements.waist, Some(80.0));
+        assert!(create("waist_cm").is_err());
+        assert!(
+            serde_json::from_value::<UpdateBodyMeasurementInput>(json!({"waist_cm": 80})).is_err()
+        );
+        assert!(
+            serde_json::from_value::<WorkoutSetInput>(json!({"type": "normal", "weight": 80}))
+                .is_err()
+        );
+        let schema = json!(schemars::schema_for!(BodyMeasurementInput));
+        assert_eq!(schema["additionalProperties"], false);
+    }
+
+    #[test]
+    fn workout_validation_rejects_unofficial_rpe() {
+        let workout = WorkoutInput {
+            title: "Test".to_owned(),
+            description: None,
+            start_time: "2026-08-17T10:00:00Z".to_owned(),
+            end_time: "2026-08-17T11:00:00Z".to_owned(),
+            is_private: true,
+            exercises: vec![WorkoutExerciseInput {
+                exercise_template_id: "D04AC939".to_owned(),
+                superset_id: None,
+                notes: None,
+                sets: vec![WorkoutSetInput {
+                    set_type: WorkoutSetType::Normal,
+                    weight_kg: Some(100.0),
+                    reps: Some(5),
+                    distance_meters: None,
+                    duration_seconds: None,
+                    custom_metric: None,
+                    rpe: Some(8.2),
+                }],
+            }],
+        };
+
+        assert!(workout.validate().is_err());
+    }
+}

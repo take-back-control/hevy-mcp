@@ -1,0 +1,78 @@
+[package]
+name = "hevy-mcp"
+version = "0.6.0"
+edition = "2024"
+rust-version = "1.93"
+description = "First-party streamable-HTTP MCP server for the Hevy REST API"
+license = "MIT"
+repository = "https://github.com/take-back-control/hevy-mcp"
+homepage = "https://github.com/take-back-control/hevy-mcp"
+publish = false
+
+[dependencies]
+tokio = { version = "1.41", features = ["macros", "rt-multi-thread", "rt", "signal", "net", "time"] }
+axum = "0.7"
+# Prometheus metrics, text-format only (drops the vulnerable protobuf 2.x dep).
+prometheus = { version = "0.13", default-features = false }
+# Token-bucket rate limiting. Per-key buckets use sha256(bearer)[..16].
+governor = { version = "0.7", default-features = false, features = ["std"] }
+http = "1"
+tower-http = { version = "0.6", features = ["limit", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+# OpenTelemetry tracing export. Active only when OTEL_EXPORTER_OTLP_ENDPOINT
+# is set. Version skew is real: tracing-opentelemetry 0.33 <-> opentelemetry
+# 0.32 — do not bump independently.
+tracing-opentelemetry = { version = "0.33", default-features = false }
+opentelemetry = { version = "0.32", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "0.32", default-features = false, features = ["grpc-tonic", "trace"] }
+opentelemetry_sdk = { version = "0.32.1", default-features = false, features = ["trace", "internal-logs"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+anyhow = "1.0"
+thiserror = "2.0"
+# rustls-only HTTP client for Hevy calls.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+# SHA-256 of access tokens for cache keys — never store the raw token as a key.
+sha2 = "0.11.1"
+# Official MCP Rust SDK with the Streamable HTTP server transport.
+# rmcp re-exports `schemars` (1.x) — we use `rmcp::schemars`, never a
+# separately-versioned schemars dep.
+rmcp = { version = "3.9", features = ["transport-streamable-http-server"] }
+# Hex-encode token-hash cache keys + audit hashes.
+hex = "0.4"
+# Parse the configured Hevy base URL.
+url = "2.5"
+
+[dev-dependencies]
+tower = "0.5"
+# Mock Hevy REST endpoints in tests.
+wiremock = "0.6"
+# A body without a known length.
+futures = { version = "0.3", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev]
+opt-level = 0
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "warn"
+unimplemented = "warn"
+todo = "warn"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[lints.rust]
+unsafe_code = "forbid"

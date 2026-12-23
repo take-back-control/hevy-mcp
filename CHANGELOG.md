@@ -1,0 +1,45 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [0.6.0] - 2026-12-23
+
+First public release. The changes below are for installations of earlier builds.
+
+### Before you upgrade
+
+- If you set `RUST_LOG`, add `rmcp::service=error`. Otherwise tool errors, which can contain Hevy's message, are logged.
+- If you set `HEVY_MCP_HEVY_BASE_URL`, use an address that does not redirect. Redirects are now errors.
+- Remove `HEVY_MCP_RATE_LIMIT_INITIALIZE_BURST` and `HEVY_MCP_RATE_LIMIT_INITIALIZE_REPLENISH_SECS`. They no longer have any effect.
+- If a client or script matches error code -32603 or error texts, match `error.data.class` instead.
+- If a script writes workouts, routines or body measurements, send only the fields in the tool schema. Unknown fields are now refused.
+
+### Security
+
+- The MCP library (rmcp) is updated from 2.2 to 3.9, which fixes RUSTSEC-2026-0457 and RUSTSEC-2026-0462.
+- Requests with made-up bearers can no longer block new connections or fill the server's memory.
+- Requests over 2 MiB are refused.
+- Redirects from the Hevy API are no longer followed, because that could send the API key to another host.
+- The default log filter leaves out tool errors, which can contain Hevy's message.
+- Trace spans show a malformed id as `<invalid>`, as the audit log does.
+
+### Changed
+
+- The server no longer uses MCP sessions: it sends no `Mcp-Session-Id`, answers in `application/json` instead of an event stream, and answers `GET` and `DELETE` on `/mcp` with 405.
+- MCP protocol version 2026-07-28 is supported, including `server/discover`.
+- A malformed `Origin` gets 403 instead of 400.
+- When Hevy is unreachable or sends an invalid response, the error has code -32015 and `data.class` `upstream` instead of code -32603.
+- Error messages say what went wrong and include Hevy's reason for a rejected write.
+- The update tools tell the model to read a workout or routine first and send all of it back, to keep superset groups, and to ask you when a workout's `is_private` is unknown.
+
+### Fixed
+
+- `search_exercise_templates` finds the words of a query in any order, so `barbell bench press` and `upper back` match.
+- Workout, routine and body measurement writes refuse unknown fields instead of dropping them and storing null.
+- When a write times out or gets a broken answer or an HTTP 5xx, the error says that Hevy may have saved the change and to check before trying again.
+- A new exercise template shows up in searches even if creating it returned an error, such as a timeout.
+- Workout times ask for an ISO 8601 value with offset.
+- On SIGTERM, running requests get up to 8 seconds to finish, and the last traces are exported.
+- An IPv6 `POD_IP` no longer stops the server from starting.
