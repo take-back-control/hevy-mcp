@@ -70,6 +70,10 @@ for the `api-key` header, pagination query names, workouts and user info.
 - **`audit::class_for_code` is the only mapping from error code to class.** The
   audit event's `outcome` and `error_class` and the client's `data.class` all
   come from it, so they cannot disagree.
+- **Do not report a 403 from Hevy as a rejected key.** Hevy's API description
+  uses it for plan limits. Pass Hevy's message on instead.
+- **rmcp checks arguments before the tool body runs.** A tool body cannot log or
+  count a refused call; `call_tool` in `src/mcp.rs` does.
 - **A rate limit must never look like an empty read.** Test this through
   `/mcp`, not on the error constructor.
 - **Do not add a retry.** It would hide how often the first read fails.

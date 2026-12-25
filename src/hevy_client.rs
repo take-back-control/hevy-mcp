@@ -562,7 +562,8 @@ impl HevyClient {
 
 fn map_status(status: StatusCode) -> HevyError {
     match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => HevyError::Unauthorized,
+        // Not 403: Hevy answers that when the account's plan limit is reached.
+        StatusCode::UNAUTHORIZED => HevyError::Unauthorized,
         StatusCode::NOT_FOUND => HevyError::NotFound,
         StatusCode::CONFLICT => HevyError::Conflict,
         StatusCode::TOO_MANY_REQUESTS => HevyError::RateLimited,
@@ -729,6 +730,7 @@ pub struct WorkoutSetInput {
     pub set_type: WorkoutSetType,
     pub weight_kg: Option<f64>,
     pub reps: Option<u32>,
+    /// Whole meters: round a fractional value from a record you read.
     pub distance_meters: Option<u32>,
     pub duration_seconds: Option<u32>,
     pub custom_metric: Option<f64>,
@@ -813,6 +815,7 @@ pub struct RoutineSetInput {
     pub set_type: WorkoutSetType,
     pub weight_kg: Option<f64>,
     pub reps: Option<u32>,
+    /// Whole meters: round a fractional value from a record you read.
     pub distance_meters: Option<u32>,
     pub duration_seconds: Option<u32>,
     pub custom_metric: Option<f64>,

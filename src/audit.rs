@@ -78,10 +78,10 @@ pub const fn class_for_code(code: i32) -> &'static str {
     }
 }
 
-/// Emit a `tool_call` audit event. Call at the END of every tool body, on
+/// Emit a `tool_call` audit event. Call once per tool call, at its END, on
 /// both success and error paths. Also bumps the matching Prometheus metric.
 pub fn tool_call(
-    tool: &'static str,
+    tool: &str,
     token_hash: &str,
     resource: Option<&str>,
     outcome: &'static str,

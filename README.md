@@ -40,7 +40,8 @@ first.
 
 The `update_*` tools replace the whole record: fields you leave out become null in Hevy.
 Workout, routine and measurement writes refuse unknown fields, so remove extras such as `id`
-and `index` from a record you read before sending it back. If a record has `supersets_id`,
+and `index` from a record you read before sending it back. `distance_meters` takes whole
+meters, so round a fractional value. If a record has `supersets_id`,
 send its value as `superset_id`; leaving it out ungroups the superset.
 
 Workout and routine writes need `exercise_template_id` values from the template tools.
@@ -55,7 +56,8 @@ search.
 
 Failures from Hevy and rate limits are JSON-RPC errors, never empty results. Match
 `error.data.class`: `rate_limited` (the server's quota or Hevy's HTTP 429), `unauthorized`,
-`not_found`, `conflict` or `upstream` (any other failure, including an unreachable Hevy).
+`not_found`, `conflict` or `upstream` (any other failure, including an unreachable Hevy and
+the HTTP 403 for a reached plan limit, such as the number of routines).
 `data.status` holds the HTTP status of an `upstream` error answered by Hevy, and
 `data.upstream_message` Hevy's own message if it sent one (at most 512 characters, controls
 stripped, the key redacted). Invalid arguments return `-32602` or a result with
@@ -66,15 +68,20 @@ stripped, the key redacted). Invalid arguments return `-32602` or a result with
 To try it on your own machine:
 
 ```sh
-docker run --rm -p 127.0.0.1:3000:3000 ghcr.io/take-back-control/hevy-mcp:latest
+docker run --rm --platform linux/amd64 -p 127.0.0.1:3000:3000 \
+  ghcr.io/take-back-control/hevy-mcp:latest
 ```
+
+The image is built for `linux/amd64` only. On an ARM machine, such as an Apple silicon Mac,
+it needs `--platform linux/amd64` and a Docker that can emulate amd64.
 
 Then add `http://localhost:3000/mcp` as an MCP server in a client on the same machine.
 
 To serve it under a public name:
 
 ```sh
-docker run --rm -p 3000:3000 -e HEVY_MCP_ALLOWED_HOSTS=hevy-mcp.example.org \
+docker run --rm --platform linux/amd64 -p 3000:3000 \
+  -e HEVY_MCP_ALLOWED_HOSTS=hevy-mcp.example.org \
   ghcr.io/take-back-control/hevy-mcp:latest
 ```
 
@@ -135,9 +142,9 @@ while `/health` still answers `200`.
 - **Credentials:** the Hevy key is request-scoped. It is never stored, and Debug output
   redacts it. The template cache is keyed by a digest of the key, not the key.
 - **Logging:** one line per tool call with the tool name, record id or date, a short hash of
-  the key, outcome and duration; requests without a bearer log method, status and a reason.
-  Never tokens, query strings, request bodies or message contents. Do not run with
-  `RUST_LOG=debug` in production: the MCP SDK (rmcp) logs full tool results, which here
+  the key, outcome and duration. A call refused for its arguments is logged without the id.
+  Requests without a bearer log method, status and a reason. Never tokens, query strings,
+  request bodies or message contents. Do not run with `RUST_LOG=debug` in production: the MCP SDK (rmcp) logs full tool results, which here
   include workouts and body measurements, at debug level. Keep `rmcp::service=error` in a
   custom `RUST_LOG`: rmcp logs tool errors, which can quote Hevy's message, as warnings.
 - **Image:** distroless, non-root, digest-pinned base; every release image is scanned with

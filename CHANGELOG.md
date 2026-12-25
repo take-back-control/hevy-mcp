@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The README says that the image is built for `linux/amd64` only, and its `docker run` commands name that platform.
+- The schema for workout and routine sets says that `distance_meters` takes whole meters and that a fractional value must be rounded.
+
+### Fixed
+
+- When Hevy answers 403, for example because the account has reached its routine or custom exercise limit, the error gives Hevy's reason with `data.class` `upstream` and `data.status` 403. It no longer says that the API key was rejected.
+- Tool calls with invalid arguments or an unknown tool name are logged and counted in the metrics. An unknown name shows as `<unknown>`.
+
 ## [0.6.0] - 2026-12-23
 
 First public release. The changes below are for installations of earlier builds.

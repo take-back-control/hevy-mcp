@@ -560,6 +560,50 @@ mod tests {
         assert_eq!(resources, ["<invalid>", "<invalid>"], "{text}");
     }
 
+    /// rmcp refuses these before the tool body runs, so the body cannot log them.
+    #[tokio::test]
+    async fn refused_tool_calls_are_audited_and_counted_without_their_input() {
+        let capture = Capture::default();
+        capture.install();
+        let app = router_with_hosts("http://127.0.0.1:1", &["hevy-mcp.example"]);
+        for (tool, arguments) in [
+            (
+                "get_routine_folder",
+                serde_json::json!({"folder_id": "sentinel-argument"}),
+            ),
+            ("sentinel-tool", serde_json::json!({})),
+        ] {
+            mcp_request(
+                app.clone(),
+                "k",
+                "tools/call",
+                serde_json::json!({"name": tool, "arguments": arguments}),
+            )
+            .await;
+        }
+        let text = capture.text();
+        let events: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["target"] == "hevy_mcp::audit")
+            .collect();
+        assert_eq!(events.len(), 2, "{text}");
+        for (event, tool) in events.iter().zip(["get_routine_folder", "<unknown>"]) {
+            let fields = &event["fields"];
+            assert_eq!(fields["method"], tool);
+            assert_eq!(fields["outcome"], "error");
+            assert_eq!(fields["error_class"], "invalid_params");
+            assert_eq!(fields["token_hash"], audit::token_hash("k"));
+            assert!(!event.to_string().contains("sentinel"), "{event}");
+            assert_eq!(
+                metrics::TOOL_CALLS_TOTAL
+                    .with_label_values(&[tool, "error"])
+                    .get(),
+                1
+            );
+        }
+    }
+
     #[tokio::test]
     async fn health_is_public_without_a_hevy_key() {
         let response = router("https://api.hevyapp.com")
@@ -926,6 +970,12 @@ mod tests {
                 serde_json::json!({"error": "invalid exercise"}),
                 Some("invalid exercise"),
             ),
+            // How Hevy refuses a routine or custom exercise above the plan's limit.
+            (
+                403,
+                serde_json::json!({"error": "routine-limit-exceeded", "message": "Routine limit exceeded"}),
+                Some("Routine limit exceeded"),
+            ),
             (500, serde_json::json!({"message": "x".repeat(5000)}), None),
             (
                 502,
@@ -1034,7 +1084,7 @@ mod tests {
     async fn upstream_auth_missing_and_conflicting_resources_have_distinct_classes() {
         for (status, class, code) in [
             (401, "unauthorized", -32011),
-            (403, "unauthorized", -32011),
+            (403, "upstream", -32015),
             (404, "not_found", -32013),
             (409, "conflict", -32014),
         ] {

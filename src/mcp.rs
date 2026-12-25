@@ -5,8 +5,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, Implementation, ServerCapabilities, ServerConfig,
+};
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
@@ -192,7 +195,7 @@ fn map_hevy_error(error: HevyError) -> ErrorData {
     }
 }
 
-fn make_tool_span(tool: &'static str, token_hash: &str, resource: Option<&str>) -> Span {
+fn make_tool_span(tool: &str, token_hash: &str, resource: Option<&str>) -> Span {
     tracing::info_span!(
         "mcp.tool",
         tool,
@@ -204,7 +207,7 @@ fn make_tool_span(tool: &'static str, token_hash: &str, resource: Option<&str>) 
 }
 
 fn emit_tool_audit(
-    tool: &'static str,
+    tool: &str,
     token_hash: &str,
     resource: Option<&str>,
     started: Instant,
@@ -984,6 +987,36 @@ impl HevyMcpService {
 #[allow(clippy::unused_async_trait_impl)]
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for HevyMcpService {
+    /// Audits the calls rmcp refuses before a tool body, and so
+    /// `run_hevy_call`, runs: unknown tools and arguments that do not match the
+    /// schema. Tool bodies never return `is_error` themselves.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let started = Instant::now();
+        // The name is a raw caller value: only a known one may become a label.
+        let known_tool = self
+            .tool_router
+            .get(&request.name)
+            .map(|tool| tool.name.clone());
+        let token_hash = token_hash_from_context(&context).unwrap_or_default();
+        let response = self
+            .tool_router
+            .call(ToolCallContext::new(self, request, context))
+            .await;
+        let refused = known_tool.is_none()
+            || matches!(&response, Ok(CallToolResponse::Complete(result)) if result.is_error == Some(true));
+        if refused {
+            let tool = known_tool.as_deref().unwrap_or("<unknown>");
+            let span = make_tool_span(tool, &token_hash, None);
+            let error = ErrorData::invalid_params("refused before the tool ran", None);
+            emit_tool_audit(tool, &token_hash, None, started, &span, &Err(error));
+        }
+        response
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")))
@@ -1098,6 +1131,29 @@ mod tests {
         // list_exercise_templates, search_exercise_templates,
         // list_routine_folders, list_body_measurements.
         assert_eq!(paged, 7);
+    }
+
+    /// Hevy can return a fractional distance but takes whole meters only, so the
+    /// schema has to say what to do with a fraction before a model sends one back.
+    #[test]
+    fn write_schemas_say_to_round_fractional_distances() {
+        let tools = HevyMcpService::hevy_router().list_all();
+        for (tool, definition) in [
+            ("create_workout", "WorkoutSetInput"),
+            ("update_workout", "WorkoutSetInput"),
+            ("create_routine", "RoutineSetInput"),
+            ("update_routine", "RoutineSetInput"),
+        ] {
+            let description = tools
+                .iter()
+                .find(|candidate| candidate.name == tool)
+                .and_then(|tool| tool.input_schema.get("$defs"))
+                .and_then(|defs| {
+                    defs[definition]["properties"]["distance_meters"]["description"].as_str()
+                })
+                .unwrap_or_default();
+            assert!(description.contains("round"), "{tool}: {description:?}");
+        }
     }
 
     /// The README's tool table lists every tool exactly once, with the Access
