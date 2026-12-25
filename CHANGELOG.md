@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The server is compiled for speed instead of size, so requests need less computing time and the program is larger.
 - The README says that the image is built for `linux/amd64` only, and its `docker run` commands name that platform.
 - The schema for workout and routine sets says that `distance_meters` takes whole meters and that a fractional value must be rounded.
 
