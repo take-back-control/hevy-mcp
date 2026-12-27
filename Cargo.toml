@@ -40,7 +40,7 @@ base64 = "0.22"
 # Official MCP Rust SDK with the Streamable HTTP server transport.
 # rmcp re-exports `schemars` (1.x) — we use `rmcp::schemars`, never a
 # separately-versioned schemars dep.
-rmcp = { version = "3.9", features = ["transport-streamable-http-server"] }
+rmcp = { version = "3.17", features = ["transport-streamable-http-server"] }
 # Hex-encode token-hash cache keys + audit hashes.
 hex = "0.4"
 # Parse the configured Hevy base URL.

@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- MCP library rmcp 3.17. A malformed request is answered with 400.
 - A new session no longer builds the tool list again.
 
 ## [0.6.1] - 2026-12-25
