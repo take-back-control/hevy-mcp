@@ -25,7 +25,7 @@ use crate::hevy_client::{
     HevyClient, HevyError, MAX_STANDARD_PAGE_SIZE, MAX_TEMPLATE_PAGE_SIZE, RoutineInput,
     UpdateBodyMeasurementInput, WorkoutInput,
 };
-use crate::missing::missing_arguments;
+use crate::missing::{missing_arguments, short_errors};
 use crate::rate_limit::{Category, Limiter};
 use crate::tool_access::ToolAccess;
 use crate::views;
@@ -1273,7 +1273,7 @@ impl ServerHandler for HevyMcpService {
             let error = ErrorData::invalid_params("refused before the tool ran", None);
             emit_tool_audit(tool, &token_hash, None, started, &span, &Err(error));
         }
-        response
+        short_errors(response)
     }
 
     async fn list_resources(

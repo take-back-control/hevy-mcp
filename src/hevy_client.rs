@@ -639,7 +639,9 @@ impl HevyClient {
 
 /// The bytes of a base64 picture and its type, read from the bytes.
 fn decode_picture(base64: &str) -> Result<(&'static str, Vec<u8>), HevyError> {
-    let bytes = STANDARD.decode(base64.trim()).map_err(|_| {
+    // Line breaks are allowed: many tools wrap base64.
+    let text: String = base64.split_ascii_whitespace().collect();
+    let bytes = STANDARD.decode(text).map_err(|_| {
         HevyError::InvalidInput(
             "image_base64 is not base64; send the file's bytes only, without `data:`".to_owned(),
         )
@@ -1131,8 +1133,11 @@ mod tests {
         let picture = STANDARD.encode(jpeg);
         let added = client.add_workout_picture("w-1", &picture).await.unwrap();
         assert_eq!(added, json!({"id": "w-1"}));
+        // Tools such as `base64` wrap their output.
+        let mut wrapped = STANDARD.encode(png);
+        wrapped.insert_str(4, "\r\n");
         client
-            .set_body_picture("2026-12-27", &STANDARD.encode(png))
+            .set_body_picture("2026-12-27", &wrapped)
             .await
             .unwrap();
 

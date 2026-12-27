@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [0.7.0] - 2026-12-27
+## [0.7.0] - 2026-12-28
 
 ### Added
 
@@ -24,6 +24,10 @@ All notable changes to this project are documented here. The format follows
 - MCP library rmcp 3.17. A malformed request is answered with 400.
 - Server addresses in the settings must not contain a user name or password.
 - A new session no longer builds the tool list again.
+
+### Fixed
+
+- An error no longer repeats an oversized argument in full.
 
 ## [0.6.1] - 2026-12-25
 

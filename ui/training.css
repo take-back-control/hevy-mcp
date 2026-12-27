@@ -6,4 +6,3 @@ svg{display:block;width:100%;height:auto;overflow:visible}svg text{fill:var(--fg
 .line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round}.axis{stroke:var(--line)}.pt{fill:var(--accent);stroke:var(--bg);stroke-width:2}
 .chart{margin:0 0 14px}.pick{flex-wrap:wrap}
 @media (max-width:480px){.ex div{grid-template-columns:minmax(0,1fr)}}
-.ex .pics,.pics{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(140px,45%),1fr));gap:10px;padding:10px 0;border:0}.pics figure{margin:0}.pics img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px;background:var(--bg2)}.ex .pics img{aspect-ratio:1}.pics figcaption{color:var(--fg2);font-size:13px;margin-top:4px}
