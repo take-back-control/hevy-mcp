@@ -10,6 +10,7 @@ mod config;
 mod hevy_client;
 mod mcp;
 mod metrics;
+mod missing;
 mod rate_limit;
 mod start_page;
 mod telemetry;

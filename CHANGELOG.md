@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- A call that lacks arguments is told all of them at once, each with its description, instead of only the first name.
 - The tool list is shorter: schemas no longer repeat names and empty defaults.
 - Entries of a list no longer carry fields that are empty (`null`, `""`, `[]`), which makes long answers shorter.
 - MCP library rmcp 3.17. A malformed request is answered with 400.
