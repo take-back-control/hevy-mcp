@@ -86,6 +86,8 @@ async fn main() -> Result<()> {
 fn check_config() -> Result<()> {
     let config = Config::from_env()?;
     let tools = HevyMcpService::router(&config.tool_access)?.list_all();
+    // Also finds mistakes that only show when the parts are put together.
+    drop(build_app(config.clone())?);
     println!("Settings are valid.");
     println!("Address:    {}", config.public_address());
     println!("Hevy:       {}", config.hevy_base_url);

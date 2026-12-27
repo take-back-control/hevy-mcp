@@ -120,7 +120,7 @@ own and stores none. A missing or non-Bearer `Authorization` on `/mcp` gets `401
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `HEVY_MCP_ALLOWED_HOSTS` | yes, for a public host | `localhost,127.0.0.1,::1` | `Host` values `/mcp` accepts; others get `403`. |
+| `HEVY_MCP_ALLOWED_HOSTS` | yes, for a public host | `localhost,127.0.0.1,::1` | `Host` values `/mcp` accepts; others get `403`. The start page shows the first public one. |
 | `HEVY_MCP_ALLOWED_ORIGINS` | no | see below | Browser `Origin` values `/mcp` accepts (`scheme://host[:port]` or `null`). |
 | `HEVY_MCP_HEVY_BASE_URL` | no | `https://api.hevyapp.com` | Hevy API base URL. |
 | `HEVY_MCP_READ_ONLY` | no | `false` | `true` offers only the tools that change nothing |

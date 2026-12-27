@@ -5,6 +5,7 @@ const day = (text, options = { day: "numeric", month: "short", year: "numeric" }
   return isNaN(date) ? text || "" : new Intl.DateTimeFormat(host.locale, { timeZone: only ? "UTC" : host.timeZone, ...options }).format(date);
 };
 const span = (seconds) => (seconds >= 3600 ? `${Math.floor(seconds / 3600)} h${seconds % 3600 >= 60 ? ` ${Math.floor((seconds % 3600) / 60)} min` : ""}` : seconds >= 60 ? `${Math.floor(seconds / 60)} min${seconds % 60 ? " " + (seconds % 60) + " s" : ""}` : `${seconds} s`);
+const count = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 const working = (s) => (s.type || s.set_type) !== "warmup";
 function setText(s) {
   const parts = [s.weight_kg != null && `${num(s.weight_kg)} kg`, s.reps != null && `${s.reps} reps`, s.distance_meters != null && (s.distance_meters >= 1000 ? `${num(s.distance_meters / 1000, 2)} km` : `${num(s.distance_meters)} m`), s.duration_seconds != null && span(s.duration_seconds)].filter(Boolean);
@@ -23,7 +24,7 @@ const volume = (w) => (w.exercises || []).flatMap((e) => e.sets || []).filter(wo
 function workout(w) {
   const open = state.open === w.id, kilos = volume(w), took = (new Date(w.end_time) - new Date(w.start_time)) / 1000, n = (w.exercises || []).reduce((sum, e) => sum + (e.sets || []).length, 0);
   return h("article", { class: "w" }, h("button", { "data-key": w.id, "aria-expanded": String(open), onclick: () => { state.open = open ? null : w.id; draw(w.id); } },
-      h("span", {}, h("strong", {}, w.title || "Workout"), h("small", {}, [day(w.start_time, { weekday: "short", day: "numeric", month: "short" }), took > 0 && span(Math.round(took / 60) * 60), `${(w.exercises || []).length} exercises, ${n} sets`].filter(Boolean).join(" · "))),
+      h("span", {}, h("strong", {}, w.title || "Workout"), h("small", {}, [day(w.start_time, { weekday: "short", day: "numeric", month: "short" }), took > 0 && span(Math.round(took / 60) * 60), `${count((w.exercises || []).length, "exercise")}, ${count(n, "set")}`].filter(Boolean).join(" · "))),
       kilos > 0 && h("span", { class: "num" }, h("b", {}, num(kilos, 0)), " kg", h("small", {}, "lifted"))),
     open && h("div", { class: "ex" }, w.description && h("p", { class: "muted" }, w.description), (w.exercises || []).map((e) => h("div", {}, h("span", {}, e.title, e.notes && h("small", {}, e.notes)), h("span", { class: "sets", style: { "white-space": "pre-line" } }, sets(e.sets))))));
 }
@@ -53,15 +54,16 @@ function history(rows) {
   const add = (name, unit, value) => { const points = list.map((l) => [l[0].workout_start_time, Math.max(0, ...l.filter(working).map(value))]).filter(([d, v]) => v > 0 && !isNaN(new Date(d))); if (points.length) options[name] = { unit, points }; };
   add("Heaviest set", "kg", (s) => s.weight_kg || 0); add("Most reps", "reps", (s) => s.reps || 0); add("Longest", "min", (s) => (s.duration_seconds || 0) / 60); add("Farthest", "km", (s) => (s.distance_meters || 0) / 1000);
   const picker = pickMetric(options), chosen = options[state.metric];
-  return [h("header", { class: "top" }, h("div", {}, h("h1", {}, "Exercise history"), h("span", { class: "muted" }, `${list.length} workout${list.length === 1 ? "" : "s"}`)), picker || ""), chosen && chart(chosen.points, chosen.unit, state.metric),
+  return [h("header", { class: "top" }, h("div", {}, h("h1", {}, "Exercise history"), h("span", { class: "muted" }, count(list.length, "workout"))), picker || ""), chosen && chart(chosen.points, chosen.unit, state.metric),
     [...list].reverse().slice(0, state.shown).map((l) => h("div", { class: "ex w" }, h("div", { style: { border: "0" } }, h("span", {}, day(l[0].workout_start_time), h("small", {}, l[0].workout_title)), h("span", { class: "sets", style: { "white-space": "pre-line" } }, sets(l))))),
-    list.length > state.shown && h("p", { style: { "text-align": "center" } }, h("button", { class: "btn", onclick: () => { state.shown += 25; draw(); } }, "Show more"))];
+    list.length > state.shown && showMore(() => { state.shown += 25; draw(); })];
 }
 function measurements(rows) {
-  const names = { weight_kg: ["Weight", "kg"], fat_percent: ["Body fat", "%"], lean_mass_kg: ["Lean mass", "kg"], waist: ["Waist", "cm"], chest_cm: ["Chest", "cm"], hips: ["Hips", "cm"] }, options = {}, sorted = [...rows].sort((a, b) => String(a.date).localeCompare(String(b.date)));
-  for (const [key, [name, unit]] of Object.entries(names)) { const points = sorted.filter((r) => typeof r[key] === "number" && r.date).map((r) => [r.date, r[key]]); if (points.length) options[name] = { unit, points }; }
+  const names = { weight_kg: ["Weight", "kg"], fat_percent: ["Body fat", "%"], lean_mass_kg: ["Lean mass", "kg"], waist: ["Waist", "cm"], chest_cm: ["Chest", "cm"], hips: ["Hips", "cm"], abdomen: ["Abdomen", "cm"], neck_cm: ["Neck", "cm"], shoulder_cm: ["Shoulders", "cm"],
+    left_bicep_cm: ["Left biceps", "cm"], right_bicep_cm: ["Right biceps", "cm"], left_forearm_cm: ["Left forearm", "cm"], right_forearm_cm: ["Right forearm", "cm"], left_thigh: ["Left thigh", "cm"], right_thigh: ["Right thigh", "cm"], left_calf: ["Left calf", "cm"], right_calf: ["Right calf", "cm"] }, options = {}, sorted = [...rows].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  for (const [key, [name, unit]] of Object.entries(names)) { const points = sorted.filter((r) => typeof r[key] === "number" && !isNaN(new Date(r.date || NaN))).map((r) => [r.date, r[key]]); if (points.length) options[name] = { unit, points }; }
   const picker = pickMetric(options), chosen = options[state.metric];
-  return [h("header", { class: "top" }, h("div", {}, h("h1", {}, "Body measurements"), h("span", { class: "muted" }, `${rows.length} entries`)), picker || ""), chosen ? chart(chosen.points, chosen.unit, state.metric) : h("p", { class: "note" }, "No values to show.")];
+  return [h("header", { class: "top" }, h("div", {}, h("h1", {}, "Body measurements"), h("span", { class: "muted" }, count(rows.length, "entry", "entries"))), picker || ""), chosen ? chart(chosen.points, chosen.unit, state.metric) : h("p", { class: "note" }, "No values to show.")];
 }
 function draw(focus) {
   const d = state.data;
@@ -73,7 +75,7 @@ function draw(focus) {
   else if (list?.length) nodes = [list.length > 1 && h("header", { class: "top" }, h("div", {}, h("h1", {}, "Workouts"), h("span", { class: "muted" }, d.page_count > 1 ? `Page ${d.page} of ${d.page_count}` : `${list.length}`))), list.map(workout)];
   else nodes = [h("p", { class: "note" }, "Nothing recorded here yet.")];
   show(...nodes.flat(Infinity).filter(Boolean));
-  if (focus) app.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus();
+  focusOn(focus);
 }
 let width = 0;
 addEventListener("resize", () => { if (width !== innerWidth) { width = innerWidth; if (state.metric) draw(); } });

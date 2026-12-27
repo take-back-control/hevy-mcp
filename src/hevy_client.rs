@@ -118,6 +118,10 @@ impl HevyClient {
             matches!(base_url.scheme(), "http" | "https") && base_url.host_str().is_some(),
             "Hevy base URL must be an absolute http(s) URL"
         );
+        anyhow::ensure!(
+            base_url.username().is_empty() && base_url.password().is_none(),
+            "Hevy base URL must not contain a user name or password"
+        );
         if !base_url.path().ends_with('/') {
             let path = format!("{}/", base_url.path());
             base_url.set_path(&path);

@@ -84,13 +84,23 @@ impl Config {
         origins
     }
 
-    /// Where clients connect: the first public name in `allowed_hosts`, or
-    /// loopback when there is none.
+    /// Where clients connect: the first name in `allowed_hosts` that is neither
+    /// loopback nor internal to a cluster, or loopback when there is none.
     #[must_use]
     pub fn public_address(&self) -> String {
         self.allowed_hosts
             .iter()
-            .find(|host| !DEFAULT_ALLOWED_HOSTS.contains(&host.as_str()))
+            .find(|host| {
+                let name = host
+                    .strip_prefix('[')
+                    .and_then(|rest| rest.split(']').next())
+                    .or_else(|| host.split(':').next().filter(|name| !name.is_empty()))
+                    .unwrap_or(host);
+                !DEFAULT_ALLOWED_HOSTS.contains(&name)
+                    && ![".local", ".svc", ".internal"]
+                        .iter()
+                        .any(|end| name.ends_with(end))
+            })
             .map_or_else(
                 || format!("http://localhost:{}/mcp", self.bind_addr.port()),
                 |host| format!("https://{host}/mcp"),
@@ -234,6 +244,26 @@ mod tests {
             "https://api.hevyapp.com/",
             SocketAddr::from(([0, 0, 0, 0], 3000)),
         )
+    }
+
+    #[test]
+    fn the_public_address_is_no_internal_or_loopback_name() {
+        let address = |hosts: &[&str]| {
+            let mut config = Config::new(
+                DEFAULT_HEVY_BASE_URL.to_owned(),
+                "0.0.0.0:3000".parse().unwrap(),
+            );
+            config.allowed_hosts = hosts.iter().map(|h| (*h).to_owned()).collect();
+            config.public_address()
+        };
+        let internal = "hevy.mcp.svc.cluster.local";
+        assert_eq!(
+            address(&["localhost", internal, "hevy.example.org"]),
+            "https://hevy.example.org/mcp"
+        );
+        for only in ["[::1]:3000", "127.0.0.1:3000", "::1", internal] {
+            assert_eq!(address(&[only]), "http://localhost:3000/mcp", "{only}");
+        }
     }
 
     #[test]
