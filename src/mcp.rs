@@ -25,7 +25,7 @@ use crate::hevy_client::{
     HevyClient, HevyError, MAX_STANDARD_PAGE_SIZE, MAX_TEMPLATE_PAGE_SIZE, RoutineInput,
     UpdateBodyMeasurementInput, WorkoutInput,
 };
-use crate::missing::{missing_arguments, short_errors};
+use crate::missing::{short_errors, wrong_arguments};
 use crate::rate_limit::{Category, Limiter};
 use crate::tool_access::ToolAccess;
 use crate::views;
@@ -1253,7 +1253,7 @@ impl ServerHandler for HevyMcpService {
             .get(&request.name)
             .map(|tool| tool.name.clone());
         let token_hash = token_hash_from_context(&context).unwrap_or_default();
-        let missing = missing_arguments(
+        let missing = wrong_arguments(
             self.tool_router.get(&request.name),
             request.arguments.as_ref(),
         );

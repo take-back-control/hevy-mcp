@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- An argument the tool does not have stops the call, and the answer lists the valid names. Before, it was dropped and the call reported success.
+
 ## [0.7.0] - 2026-12-28
 
 ### Added
