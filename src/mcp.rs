@@ -26,12 +26,14 @@ use crate::hevy_client::{
     UpdateBodyMeasurementInput, WorkoutInput,
 };
 use crate::rate_limit::{Category, Limiter};
+use crate::tool_access::ToolAccess;
+use crate::views;
 
 #[derive(Clone)]
 pub struct HevyMcpService {
     hevy: HevyClient,
     rate_limiter: Arc<Limiter>,
-    tool_router: ToolRouter<Self>,
+    tool_router: Arc<ToolRouter<Self>>,
 }
 
 impl std::fmt::Debug for HevyMcpService {
@@ -41,12 +43,37 @@ impl std::fmt::Debug for HevyMcpService {
 }
 
 impl HevyMcpService {
-    pub fn new(hevy: HevyClient, rate_limiter: Arc<Limiter>) -> Self {
+    pub const fn new(
+        hevy: HevyClient,
+        rate_limiter: Arc<Limiter>,
+        tool_router: Arc<ToolRouter<Self>>,
+    ) -> Self {
         Self {
             hevy,
             rate_limiter,
-            tool_router: Self::hevy_router(),
+            tool_router,
         }
+    }
+
+    fn every_tool() -> ToolRouter<Self> {
+        Self::hevy_router()
+    }
+
+    /// The tools the operator left on, each with its view.
+    pub fn router(access: &ToolAccess) -> anyhow::Result<ToolRouter<Self>> {
+        let mut router = Self::every_tool();
+        for name in access.switched_off(&router.list_all())? {
+            router.remove_route(&name);
+        }
+        for route in router.map.values_mut() {
+            views::attach(&mut route.attr);
+        }
+        Ok(router)
+    }
+
+    #[cfg(test)]
+    pub fn all_tools() -> Vec<rmcp::model::Tool> {
+        Self::every_tool().list_all()
     }
 
     fn rate_limit_check(
@@ -1017,8 +1044,31 @@ impl ServerHandler for HevyMcpService {
         response
     }
 
+    async fn list_resources(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, ErrorData> {
+        Ok(rmcp::model::ListResourcesResult::with_all_items(
+            views::list(),
+        ))
+    }
+
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, ErrorData> {
+        Ok(rmcp::model::ReadResourceResult::new(vec![views::read(&request.uri)?]).into())
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let mut capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .build();
+        capabilities.extensions = Some(views::extensions());
+        ServerConfig::new(capabilities)
             .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")))
             .with_instructions(
             "hevy-mcp manages the authenticated Hevy account through the official Hevy REST API. \

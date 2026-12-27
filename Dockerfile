@@ -20,6 +20,7 @@ RUN mkdir src && \
     rm -rf src target/release/deps/hevy_mcp* target/release/hevy-mcp*
 
 COPY src ./src
+COPY ui ./ui
 RUN cargo build --release --locked
 
 # Distroless runtime: no shell, no apt. `cc` variant ships glibc + ca-certs,

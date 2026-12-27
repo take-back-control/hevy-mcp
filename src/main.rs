@@ -10,7 +10,10 @@ mod hevy_client;
 mod mcp;
 mod metrics;
 mod rate_limit;
+mod start_page;
 mod telemetry;
+mod tool_access;
+mod views;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +25,7 @@ use axum::http::{Request, StatusCode};
 use axum::middleware;
 use axum::response::IntoResponse;
 use axum::routing::{any, get};
+use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio::net::TcpListener;
@@ -51,6 +55,11 @@ const DEFAULT_LOG_FILTER: &str =
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        None => {}
+        Some("--check-config") => return check_config(),
+        Some(other) => anyhow::bail!("unknown option {other}; the only one is --check-config"),
+    }
     let tracer_provider = init_tracing();
     metrics::init();
     let config = Config::from_env()?;
@@ -70,6 +79,26 @@ async fn main() -> Result<()> {
         warn!(%error, "could not export the last traces");
     }
     result
+}
+
+/// Reads all settings, prints what they lead to and exits. Contacts nobody.
+#[allow(clippy::print_stdout)]
+fn check_config() -> Result<()> {
+    let config = Config::from_env()?;
+    let tools = HevyMcpService::router(&config.tool_access)?.list_all();
+    println!("Settings are valid.");
+    println!("Address:    {}", config.public_address());
+    println!("Hevy:       {}", config.hevy_base_url);
+    println!("Tools ({}):", tools.len());
+    for tool in tools {
+        let reads = tool.annotations.as_ref().and_then(|a| a.read_only_hint) == Some(true);
+        println!(
+            "  {} ({})",
+            tool.name,
+            if reads { "reads" } else { "changes data" }
+        );
+    }
+    Ok(())
 }
 
 /// Serves until SIGTERM or SIGINT, then lets running requests finish for up
@@ -99,13 +128,26 @@ fn build_app(config: Config) -> Result<Router> {
         )
         .ok_or_else(|| anyhow::anyhow!("rate-limit quotas must be greater than zero"))?,
     );
-    Ok(build_router(config, hevy, limiter))
+    let tools = Arc::new(HevyMcpService::router(&config.tool_access)?);
+    Ok(build_router(config, hevy, limiter, tools))
 }
 
-fn build_router(config: Config, hevy: HevyClient, limiter: Arc<Limiter>) -> Router {
+fn build_router(
+    config: Config,
+    hevy: HevyClient,
+    limiter: Arc<Limiter>,
+    tools: Arc<ToolRouter<HevyMcpService>>,
+) -> Router {
     let allowed_origins = config.mcp_allowed_origins();
+    let start_page = start_page::StartPage::new(&config.public_address());
     let mcp_service = StreamableHttpService::new(
-        move || Ok(HevyMcpService::new(hevy.clone(), Arc::clone(&limiter))),
+        move || {
+            Ok(HevyMcpService::new(
+                hevy.clone(),
+                Arc::clone(&limiter),
+                Arc::clone(&tools),
+            ))
+        },
         Arc::new(NeverSessionManager::default()),
         // The key comes with every request, so there is no session to keep.
         StreamableHttpServerConfig::default()
@@ -123,6 +165,10 @@ fn build_router(config: Config, hevy: HevyClient, limiter: Arc<Limiter>) -> Rout
         .layer(middleware::from_fn(bearer_auth));
 
     Router::new()
+        .route(
+            "/",
+            get(start_page::show).with_state(start_page),
+        )
         .route("/health", get(health))
         .route(
             "/.well-known/oauth-authorization-server",
@@ -230,7 +276,8 @@ mod tests {
     fn build(config: Config) -> Router {
         let hevy = HevyClient::new(&config.hevy_base_url).unwrap();
         let limiter = Arc::new(Limiter::new(100_000, 100_000).unwrap());
-        build_router(config, hevy, limiter)
+        let tools = Arc::new(HevyMcpService::router(&config.tool_access).unwrap());
+        build_router(config, hevy, limiter, tools)
     }
 
     /// Status of a bearer-carrying `initialize` sent with a given `Host`.
@@ -895,7 +942,8 @@ mod tests {
         let mut config = test_config(&hevy_server.uri());
         config.allowed_hosts = vec!["hevy-mcp.example".to_owned()];
         let hevy = HevyClient::new(&config.hevy_base_url).unwrap();
-        let app = build_router(config, hevy, Arc::new(Limiter::new(1, 1).unwrap()));
+        let tools = Arc::new(HevyMcpService::router(&config.tool_access).unwrap());
+        let app = build_router(config, hevy, Arc::new(Limiter::new(1, 1).unwrap()), tools);
 
         let first = tool_call_envelope(app.clone(), "count_workouts").await;
         assert!(first.get("result").is_some(), "first call: {first}");

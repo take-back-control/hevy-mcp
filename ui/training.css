@@ -1,0 +1,8 @@
+.w{border-top:1px solid var(--line)}
+.w>button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;width:100%;padding:11px 6px;border-radius:8px}.w>button:hover{background:var(--bg2)}
+.w strong{display:block;font-weight:600;overflow-wrap:anywhere}.w small{color:var(--fg2);font-size:13px;display:block}.num{text-align:right;font-variant-numeric:tabular-nums}.num b{font-size:17px;font-weight:600}
+.ex{padding:4px 6px 10px}.ex div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:2px 14px;padding:7px 0;border-top:1px dashed var(--line)}.ex span{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.ex .sets{color:var(--fg2)}
+svg{display:block;width:100%;height:auto;overflow:visible}svg text{fill:var(--fg2);font-size:12px;font-variant-numeric:tabular-nums}svg .v{fill:var(--fg);font-weight:600;font-size:13px}
+.line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round}.axis{stroke:var(--line)}.pt{fill:var(--accent);stroke:var(--bg);stroke-width:2}
+.chart{margin:0 0 14px}.pick{flex-wrap:wrap}
+@media (max-width:480px){.ex div{grid-template-columns:minmax(0,1fr)}}

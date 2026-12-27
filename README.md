@@ -89,6 +89,10 @@ The server speaks plain HTTP. Put an HTTPS reverse proxy in front that forwards 
 and keeps the `Host` header, then add `https://<your-host>/mcp` as a remote MCP server in
 your client. [`.env.example`](.env.example) lists every variable for use with `--env-file`.
 
+Clients that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview)
+show workouts, exercise history and body measurements. The view is a
+static page without network access; other clients get the same result as text.
+
 ## Connecting a client
 
 | Client | How |
@@ -119,6 +123,9 @@ own and stores none. A missing or non-Bearer `Authorization` on `/mcp` gets `401
 | `HEVY_MCP_ALLOWED_HOSTS` | yes, for a public host | `localhost,127.0.0.1,::1` | `Host` values `/mcp` accepts; others get `403`. |
 | `HEVY_MCP_ALLOWED_ORIGINS` | no | see below | Browser `Origin` values `/mcp` accepts (`scheme://host[:port]` or `null`). |
 | `HEVY_MCP_HEVY_BASE_URL` | no | `https://api.hevyapp.com` | Hevy API base URL. |
+| `HEVY_MCP_READ_ONLY` | no | `false` | `true` offers only the tools that change nothing |
+| `HEVY_MCP_TOOLS` | no | all | Comma-separated tools to offer; `*` stands for any text, as in `list_*` |
+| `HEVY_MCP_DISABLED_TOOLS` | no | none | Comma-separated tools to switch off, also with `*`. Wins over the two settings above. A name that matches no tool stops startup |
 | `HEVY_MCP_BIND_ADDR` | no | `0.0.0.0:3000` | Listener for `/mcp` and `/health`. |
 | `HEVY_MCP_METRICS_BIND_ADDR` | no | `127.0.0.1:9090`, or `$POD_IP:9090` | Listener for `/metrics`. |
 | `POD_IP` | no | — | Used for the metrics listener when `HEVY_MCP_METRICS_BIND_ADDR` is unset. |
@@ -127,6 +134,14 @@ own and stores none. A missing or non-Bearer `Authorization` on `/mcp` gets `401
 | `HEVY_MCP_LOG_FORMAT` | no | compact text | `json` for JSON log lines. |
 | `RUST_LOG` | no | `hevy_mcp=info,tower_http=info,axum=info,rmcp=info,rmcp::service=error,info` | Log filter. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | no | — (off) | OTLP endpoint for traces. |
+
+A tool that is switched off is missing from the list and refused when called.
+
+To check your settings without starting the server:
+
+```sh
+docker run --rm --env-file .env ghcr.io/take-back-control/hevy-mcp:latest --check-config
+```
 
 When `HEVY_MCP_ALLOWED_ORIGINS` is unset, the allowed origins are `https://` plus each
 non-loopback entry of `HEVY_MCP_ALLOWED_HOSTS`, and `http`/`https` loopback on any port.

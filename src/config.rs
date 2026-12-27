@@ -6,6 +6,8 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result};
 
+use crate::tool_access::ToolAccess;
+
 const ENV_HEVY_BASE_URL: &str = "HEVY_MCP_HEVY_BASE_URL";
 const ENV_BIND_ADDR: &str = "HEVY_MCP_BIND_ADDR";
 const ENV_METRICS_BIND_ADDR: &str = "HEVY_MCP_METRICS_BIND_ADDR";
@@ -39,6 +41,8 @@ pub struct Config {
     /// [`Self::mcp_allowed_origins`]. A request without an `Origin` header is
     /// never refused on this ground: non-browser clients do not send one.
     pub allowed_origins: Option<Vec<String>>,
+    /// Which tools are offered. See [`crate::tool_access`].
+    pub tool_access: ToolAccess,
 }
 
 impl Config {
@@ -51,6 +55,7 @@ impl Config {
             rate_limit_writes_per_min: DEFAULT_RATE_LIMIT_WRITES,
             allowed_hosts: default_allowed_hosts(),
             allowed_origins: None,
+            tool_access: ToolAccess::default(),
         }
     }
 
@@ -79,6 +84,19 @@ impl Config {
         origins
     }
 
+    /// Where clients connect: the first public name in `allowed_hosts`, or
+    /// loopback when there is none.
+    #[must_use]
+    pub fn public_address(&self) -> String {
+        self.allowed_hosts
+            .iter()
+            .find(|host| !DEFAULT_ALLOWED_HOSTS.contains(&host.as_str()))
+            .map_or_else(
+                || format!("http://localhost:{}/mcp", self.bind_addr.port()),
+                |host| format!("https://{host}/mcp"),
+            )
+    }
+
     pub fn from_env() -> Result<Self> {
         let hevy_base_url =
             std::env::var(ENV_HEVY_BASE_URL).unwrap_or_else(|_| DEFAULT_HEVY_BASE_URL.to_owned());
@@ -92,6 +110,7 @@ impl Config {
             std::env::var(ENV_METRICS_BIND_ADDR).ok().as_deref(),
             std::env::var(ENV_POD_IP).ok().as_deref(),
         )?;
+        config.tool_access = ToolAccess::from_env()?;
         config.rate_limit_reads_per_min =
             parse_rate_limit(ENV_RATE_LIMIT_READS, DEFAULT_RATE_LIMIT_READS)?;
         config.rate_limit_writes_per_min =
@@ -295,5 +314,37 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// Every setting in the code is in the README table, and the other way round.
+    #[test]
+    fn the_readme_lists_every_setting() {
+        let sources = [
+            include_str!("config.rs"),
+            include_str!("main.rs"),
+            include_str!("tool_access.rs"),
+        ];
+        let mut in_code: Vec<&str> = sources
+            .iter()
+            .flat_map(|source| source.split('"'))
+            .filter(|text| {
+                text.strip_prefix("HEVY_MCP_").is_some_and(|rest| {
+                    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+                })
+            })
+            .collect();
+        in_code.sort_unstable();
+        in_code.dedup();
+        let mut in_readme: Vec<&str> = include_str!("../README.md")
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("| `")?
+                    .split_once('`')
+                    .map(|(name, _)| name)
+            })
+            .filter(|name| name.starts_with("HEVY_MCP_"))
+            .collect();
+        in_readme.sort_unstable();
+        assert_eq!(in_code, in_readme);
     }
 }

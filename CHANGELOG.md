@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Workouts, exercise history and body measurements appear as a list and charts in clients that support MCP Apps. Other clients get the same text as before.
+- `HEVY_MCP_READ_ONLY`, `HEVY_MCP_TOOLS` and `HEVY_MCP_DISABLED_TOOLS` choose which tools the server offers.
+- `--check-config` checks the settings and prints which tools are on, without starting the server.
+- The server's address shows a page with instructions for connecting when opened in a browser.
+
+### Changed
+
+- A new session no longer builds the tool list again.
+
 ## [0.6.1] - 2026-12-25
 
 ### Changed

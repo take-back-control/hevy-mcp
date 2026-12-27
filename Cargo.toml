@@ -35,6 +35,8 @@ thiserror = "2.0"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 # SHA-256 of access tokens for cache keys — never store the raw token as a key.
 sha2 = "0.11.1"
+# Content-policy hashes for the start page.
+base64 = "0.22"
 # Official MCP Rust SDK with the Streamable HTTP server transport.
 # rmcp re-exports `schemars` (1.x) — we use `rmcp::schemars`, never a
 # separately-versioned schemars dep.
