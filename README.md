@@ -28,6 +28,10 @@ for services you run or own.
 | `list_routine_folders` | read | Routine folders. |
 | `get_routine_folder` | read | One routine folder by id. |
 | `create_routine_folder` | write · additive | Create a routine folder. |
+| `list_pinned_notes` | read | Notes pinned to exercises. |
+| `create_pinned_note` | write · additive | Pin a note to an exercise. |
+| `update_pinned_note` | write · destructive | Replace the text of a pinned note. |
+| `delete_pinned_note` | write · destructive | Delete a pinned note. |
 | `get_exercise_history` | read | History for one exercise template, optionally between two dates. |
 | `list_body_measurements` | read | Body measurements. |
 | `get_body_measurement` | read | The body measurement for one `YYYY-MM-DD` date. |

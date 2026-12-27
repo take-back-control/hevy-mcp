@@ -9,12 +9,14 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - Workouts, exercise history and body measurements appear as a list and charts in clients that support MCP Apps. Other clients get the same text as before.
+- `list_pinned_notes`, `create_pinned_note`, `update_pinned_note` and `delete_pinned_note` for the notes Hevy shows on an exercise.
 - `HEVY_MCP_READ_ONLY`, `HEVY_MCP_TOOLS` and `HEVY_MCP_DISABLED_TOOLS` choose which tools the server offers.
 - `--check-config` checks the settings and prints which tools are on, without starting the server.
 - The server's address shows a page with instructions for connecting when opened in a browser.
 
 ### Changed
 
+- Every id, date and length in the tool schemas says where it comes from, its format or its unit.
 - A call that lacks arguments is told all of them at once, each with its description, instead of only the first name.
 - The tool list is shorter: schemas no longer repeat names and empty defaults.
 - Entries of a list no longer carry fields that are empty (`null`, `""`, `[]`), which makes long answers shorter.

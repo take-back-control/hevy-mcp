@@ -438,6 +438,55 @@ impl HevyClient {
         self.post_json("v1/routine_folders", body).await
     }
 
+    /// Hevy's own default here is its maximum, 100 a page.
+    pub async fn list_pinned_notes(
+        &self,
+        exercise_template_id: Option<&str>,
+        page: Option<u32>,
+        page_size: Option<u32>,
+    ) -> Result<Value, HevyError> {
+        let page_size = page_size.or(Some(MAX_TEMPLATE_PAGE_SIZE));
+        let (mut query, note) = pagination_query(page, page_size, MAX_TEMPLATE_PAGE_SIZE);
+        if let Some(id) = exercise_template_id {
+            validate_id(id, "exercise_template_id")?;
+            query.push(("exercise_template_id".to_owned(), id.to_owned()));
+        }
+        self.get_json("v1/pinned_notes", query)
+            .await
+            .map(|value| with_pagination_note(value, note))
+    }
+
+    pub async fn create_pinned_note(
+        &self,
+        exercise_template_id: &str,
+        content: &str,
+    ) -> Result<Value, HevyError> {
+        validate_id(exercise_template_id, "exercise_template_id")?;
+        validate_note(content)?;
+        let note = json!({ "exercise_template_id": exercise_template_id, "content": content });
+        self.post_json("v1/pinned_notes", &json!({ "pinned_note": note }))
+            .await
+    }
+
+    pub async fn update_pinned_note(
+        &self,
+        note_id: &str,
+        content: &str,
+    ) -> Result<Value, HevyError> {
+        validate_id(note_id, "note_id")?;
+        validate_note(content)?;
+        let body = json!({ "pinned_note": { "content": content } });
+        self.put_json(&format!("v1/pinned_notes/{note_id}"), &body)
+            .await
+    }
+
+    pub async fn delete_pinned_note(&self, note_id: &str) -> Result<Value, HevyError> {
+        validate_id(note_id, "note_id")?;
+        let path = format!("v1/pinned_notes/{note_id}");
+        self.request_json(Method::DELETE, &path, Vec::new(), None)
+            .await
+    }
+
     pub async fn get_exercise_history(
         &self,
         exercise_template_id: &str,
@@ -667,8 +716,18 @@ fn validate_id(value: &str, field: &str) -> Result<(), HevyError> {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     {
         return Err(HevyError::InvalidInput(format!(
-            "{field} must be a non-empty Hevy identifier"
+            "{field} must be a Hevy id such as 79D0BB3A, not a name"
         )));
+    }
+    Ok(())
+}
+
+/// Hevy takes 1 to 10,000 characters.
+fn validate_note(content: &str) -> Result<(), HevyError> {
+    if content.trim().is_empty() || content.chars().count() > 10_000 {
+        return Err(HevyError::InvalidInput(
+            "content must have 1 to 10000 characters".to_owned(),
+        ));
     }
     Ok(())
 }
@@ -843,6 +902,7 @@ pub struct RoutineExerciseInput {
 #[serde(deny_unknown_fields)]
 pub struct RoutineInput {
     pub title: String,
+    /// Folder id from `list_routine_folders`. Omit for no folder.
     pub folder_id: Option<u64>,
     pub notes: Option<String>,
     pub exercises: Vec<RoutineExerciseInput>,
@@ -959,6 +1019,7 @@ pub struct BodyMeasurementInput {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+/// Lengths without a unit in their name are in centimetres.
 pub struct UpdateBodyMeasurementInput {
     pub weight_kg: Option<f64>,
     pub lean_mass_kg: Option<f64>,
@@ -985,6 +1046,61 @@ mod tests {
     use super::*;
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn pinned_notes_are_listed_written_and_deleted() {
+        use wiremock::matchers::body_json;
+        let server = MockServer::start().await;
+        let note = json!({"id": "n-1", "exercise_template_id": "A1", "content": "Elbows in"});
+        Mock::given(method("GET"))
+            .and(path("/v1/pinned_notes"))
+            .and(query_param("pageSize", "100"))
+            .and(query_param("exercise_template_id", "A1"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"page": 1, "page_count": 1, "pinned_notes": [note]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/pinned_notes"))
+            .and(body_json(
+                json!({"pinned_note": {"exercise_template_id": "A1", "content": "Elbows in"}}),
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(&note))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/v1/pinned_notes/n-1"))
+            .and(body_json(json!({"pinned_note": {"content": "Pause"}})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&note))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/v1/pinned_notes/n-1"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri()).unwrap().with_api_key("key");
+
+        let listed = client.list_pinned_notes(Some("A1"), None, None).await;
+        assert_eq!(listed.unwrap()["pinned_notes"][0], note);
+        let created = client.create_pinned_note("A1", "Elbows in").await;
+        assert_eq!(created.unwrap(), note);
+        client.update_pinned_note("n-1", "Pause").await.unwrap();
+        let deleted = client.delete_pinned_note("n-1").await.unwrap();
+        assert_eq!(deleted, json!({"ok": true}));
+
+        // Refused here: nothing more reaches Hevy.
+        assert!(client.create_pinned_note("A1", " ").await.is_err());
+        let long = "ü".repeat(10_001);
+        assert!(client.update_pinned_note("n-1", &long).await.is_err());
+        assert!(client.delete_pinned_note("../workouts").await.is_err());
+    }
 
     #[tokio::test]
     async fn workout_and_routine_writes_send_official_wrappers_and_fields() {

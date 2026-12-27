@@ -197,7 +197,7 @@ fn map_hevy_error(error: HevyError) -> ErrorData {
         HevyError::NotFound => structured_error(
             audit::HEVY_NOT_FOUND_CODE,
             "hevy_not_found",
-            "Hevy resource not found",
+            "Hevy resource not found; take the id from the matching list tool",
         ),
         HevyError::Conflict => structured_error(
             audit::HEVY_CONFLICT_CODE,
@@ -302,6 +302,7 @@ struct TemplatePaginationParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct WorkoutIdParams {
+    /// Workout id from `list_workouts`.
     workout_id: String,
 }
 
@@ -312,12 +313,14 @@ struct CreateWorkoutParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct UpdateWorkoutParams {
+    /// Workout id from `list_workouts`.
     workout_id: String,
     workout: WorkoutInput,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct WorkoutEventsParams {
+    /// Only changes after this moment, such as 2026-12-01T00:00:00Z. Omit for all.
     #[serde(default)]
     since: Option<String>,
     /// Page number, starting at 1. Defaults to 1.
@@ -333,6 +336,7 @@ struct WorkoutEventsParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct RoutineIdParams {
+    /// Routine id from `list_routines`.
     routine_id: String,
 }
 
@@ -343,6 +347,7 @@ struct CreateRoutineParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct UpdateRoutineParams {
+    /// Routine id from `list_routines`.
     routine_id: String,
     routine: RoutineInput,
 }
@@ -365,6 +370,7 @@ struct SearchTemplatesParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ExerciseTemplateIdParams {
+    /// Exercise template id from `search_exercise_templates`.
     exercise_template_id: String,
 }
 
@@ -375,6 +381,7 @@ struct CreateExerciseTemplateParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct RoutineFolderIdParams {
+    /// Folder id from `list_routine_folders`.
     folder_id: u64,
 }
 
@@ -384,10 +391,50 @@ struct CreateRoutineFolderParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-struct ExerciseHistoryParams {
+struct PinnedNotesParams {
+    /// Only the notes of this exercise template. Omit for all.
+    #[serde(default)]
+    exercise_template_id: Option<String>,
+    /// Page number, starting at 1. Defaults to 1.
+    #[serde(default)]
+    #[schemars(range(min = 1), extend("default" = 1))]
+    page: Option<u32>,
+    /// Items per page, 1 to 100. Defaults to 100.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_TEMPLATE_PAGE_SIZE), extend("default" = MAX_TEMPLATE_PAGE_SIZE))]
+    page_size: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct CreatePinnedNoteParams {
+    /// Exercise template id from `search_exercise_templates`.
     exercise_template_id: String,
+    /// The text, up to 10,000 characters.
+    content: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct UpdatePinnedNoteParams {
+    /// Note id from `list_pinned_notes`.
+    note_id: String,
+    /// The new text, up to 10,000 characters.
+    content: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct DeletePinnedNoteParams {
+    /// Note id from `list_pinned_notes`.
+    note_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct ExerciseHistoryParams {
+    /// Exercise template id from `search_exercise_templates`.
+    exercise_template_id: String,
+    /// Earliest workout start, such as 2026-12-01T00:00:00Z. Omit for no limit.
     #[serde(default)]
     start_date: Option<String>,
+    /// Latest workout start, in the same form. Omit for no limit.
     #[serde(default)]
     end_date: Option<String>,
 }
@@ -874,6 +921,114 @@ impl HevyMcpService {
     }
 
     #[tool(
+        description = "List the notes pinned to exercises, oldest first. Hevy shows a pinned note on its exercise in every workout and routine.",
+        annotations(
+            title = "List pinned notes",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn list_pinned_notes(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(params): Parameters<PinnedNotesParams>,
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let hevy = self.hevy_from_context(&context)?;
+        self.run_hevy_call(
+            &context,
+            "list_pinned_notes",
+            params.exercise_template_id.as_deref(),
+            Category::Read,
+            hevy.list_pinned_notes(
+                params.exercise_template_id.as_deref(),
+                params.page,
+                params.page_size,
+            ),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Pin a note to an exercise.",
+        annotations(
+            title = "Create pinned note",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn create_pinned_note(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(params): Parameters<CreatePinnedNoteParams>,
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let hevy = self.hevy_from_context(&context)?;
+        self.run_hevy_call(
+            &context,
+            "create_pinned_note",
+            Some(&params.exercise_template_id),
+            Category::Write,
+            hevy.create_pinned_note(&params.exercise_template_id, &params.content),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Replace the text of a pinned note.",
+        annotations(
+            title = "Update pinned note",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn update_pinned_note(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(params): Parameters<UpdatePinnedNoteParams>,
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let hevy = self.hevy_from_context(&context)?;
+        self.run_hevy_call(
+            &context,
+            "update_pinned_note",
+            Some(&params.note_id),
+            Category::Write,
+            hevy.update_pinned_note(&params.note_id, &params.content),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Delete a pinned note. This cannot be undone.",
+        annotations(
+            title = "Delete pinned note",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn delete_pinned_note(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(params): Parameters<DeletePinnedNoteParams>,
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let hevy = self.hevy_from_context(&context)?;
+        self.run_hevy_call(
+            &context,
+            "delete_pinned_note",
+            Some(&params.note_id),
+            Category::Write,
+            hevy.delete_pinned_note(&params.note_id),
+        )
+        .await
+    }
+
+    #[tool(
         description = "Get exercise history for one exercise template, optionally bounded by ISO 8601 start and end dates.",
         annotations(
             title = "Get exercise history",
@@ -1161,10 +1316,12 @@ mod tests {
                 continue;
             };
             paged += 1;
-            let expected_max = if tool.name.contains("exercise_templates") {
-                MAX_TEMPLATE_PAGE_SIZE
-            } else {
-                MAX_STANDARD_PAGE_SIZE
+            let (expected_max, default) = match &*tool.name {
+                "list_pinned_notes" => (MAX_TEMPLATE_PAGE_SIZE, MAX_TEMPLATE_PAGE_SIZE),
+                name if name.contains("exercise_templates") => {
+                    (MAX_TEMPLATE_PAGE_SIZE, DEFAULT_PAGE_SIZE)
+                }
+                _ => (MAX_STANDARD_PAGE_SIZE, DEFAULT_PAGE_SIZE),
             };
             assert_eq!(
                 page_size.get("maximum"),
@@ -1175,7 +1332,7 @@ mod tests {
             assert_eq!(page_size.get("minimum"), Some(&json!(1)), "{}", tool.name);
             assert_eq!(
                 page_size.get("default"),
-                Some(&json!(DEFAULT_PAGE_SIZE)),
+                Some(&json!(default)),
                 "{}",
                 tool.name
             );
@@ -1187,9 +1344,9 @@ mod tests {
             );
         }
         // list_workouts, list_workout_events, list_routines,
-        // list_exercise_templates, search_exercise_templates,
+        // list_exercise_templates, search_exercise_templates, list_pinned_notes,
         // list_routine_folders, list_body_measurements.
-        assert_eq!(paged, 7);
+        assert_eq!(paged, 8);
     }
 
     /// Hevy can return a fractional distance but takes whole meters only, so the
@@ -1297,6 +1454,10 @@ mod tests {
             ("list_routine_folders", READ),
             ("get_routine_folder", READ),
             ("create_routine_folder", CREATE),
+            ("list_pinned_notes", READ),
+            ("create_pinned_note", CREATE),
+            ("update_pinned_note", REPLACE),
+            ("delete_pinned_note", REPLACE),
             ("get_exercise_history", READ),
             ("list_body_measurements", READ),
             ("get_body_measurement", READ),
