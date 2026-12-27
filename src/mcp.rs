@@ -191,7 +191,7 @@ fn map_hevy_error(error: HevyError) -> ErrorData {
         HevyError::RateLimited => structured_error(
             HEVY_RATE_LIMITED_CODE,
             "hevy_rate_limited",
-            "Hevy rate limit reached; try again in a minute",
+            "Hevy rate limit reached; try again in 5 minutes. New workouts and pictures are limited per 24 hours",
         ),
         HevyError::InvalidInput(message) => ErrorData::invalid_params(message, None),
         HevyError::NotFound => structured_error(
@@ -806,7 +806,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "Search exercise templates by title, muscle group, or equipment.",
+        description = "Search exercise templates by title, muscle group, or equipment. Hevy's own titles are English.",
         annotations(
             title = "Search exercise templates",
             read_only_hint = true,
@@ -1071,7 +1071,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "Get exercise history for one exercise template, optionally bounded by ISO 8601 start and end dates.",
+        description = "Get exercise history for one exercise template, grouped by workout. Returns every set ever logged unless start_date is given; the last 3 months are enough for most questions.",
         annotations(
             title = "Get exercise history",
             read_only_hint = true,
@@ -1305,7 +1305,8 @@ impl ServerHandler for HevyMcpService {
             .with_instructions(
             "hevy-mcp manages the authenticated Hevy account through the official Hevy REST API. \
              Use list/search/get_exercise_template before creating workouts or routines; \
-             every exercise requires a returned exercise_template_id. Writes execute immediately.",
+             every exercise requires a returned exercise_template_id. Writes execute immediately. \
+             Weights are in kilograms: whoami gives the user's weight_unit, 1 lb is 0.45359237 kg.",
         )
     }
 }

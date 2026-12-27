@@ -33,7 +33,7 @@ for services you run or own.
 | `create_pinned_note` | write · additive | Pin a note to an exercise. |
 | `update_pinned_note` | write · destructive | Replace the text of a pinned note. |
 | `delete_pinned_note` | write · destructive | Delete a pinned note. |
-| `get_exercise_history` | read | History for one exercise template, optionally between two dates. |
+| `get_exercise_history` | read | History for one exercise template, grouped by workout, optionally between two dates. |
 | `list_body_measurements` | read | Body measurements. |
 | `get_body_measurement` | read | The body measurement for one `YYYY-MM-DD` date. |
 | `create_body_measurement` | write · additive | Create a body measurement for a date. |

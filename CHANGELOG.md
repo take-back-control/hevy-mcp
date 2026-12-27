@@ -9,6 +9,20 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - An argument the tool does not have stops the call, and the answer lists the valid names. Before, it was dropped and the call reported success.
+- `get_exercise_history` groups the sets by workout, which makes a long answer about a third as long. Programs that read the rows must read `sets`.
+- A workout time without an offset is refused; Hevy would read it as UTC.
+
+### Added
+
+- `pinned_notes` when writing workouts and routines, so several notes on one exercise stay separate.
+- The exercise search finds plurals, joined words and everyday names (`squats`, `pullup`, `quads`) and the equipment, and gives a hint when nothing matches.
+
+### Fixed
+
+- The view shows the pictures of workouts and body measurements. 0.7.0 announced this but did not contain it.
+- `update_routine` tells the assistant to ask for the routine's own notes, which Hevy does not return, and no longer sends empty ones.
+- Unknown fields of a new exercise or routine folder are refused.
+- The errors for Hevy's rate limits and for a date without a measurement say what to do.
 
 ## [0.7.0] - 2026-12-28
 

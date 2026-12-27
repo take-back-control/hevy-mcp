@@ -303,15 +303,18 @@ impl HevyClient {
             .take(page_size_usize)
             .collect();
         let page_count = total.div_ceil(page_size_usize);
-        Ok(with_pagination_note(
-            json!({
-                "page": page,
-                "page_count": page_count,
-                "total_count": total,
-                "exercise_templates": page_matches,
-            }),
-            note,
-        ))
+        let mut answer = json!({
+            "page": page,
+            "page_count": page_count,
+            "total_count": total,
+            "exercise_templates": page_matches,
+        });
+        if total == 0 {
+            answer["hint"] = json!(
+                "Hevy's own titles are English, such as Squat (Barbell). Try fewer words or a muscle group such as quadriceps before creating an exercise."
+            );
+        }
+        Ok(with_pagination_note(answer, note))
     }
 
     fn template_cache_key(&self) -> Result<[u8; 32], HevyError> {
@@ -510,6 +513,7 @@ impl HevyClient {
             query,
         )
         .await
+        .map(by_workout)
     }
 
     pub async fn list_body_measurements(
@@ -545,6 +549,7 @@ impl HevyClient {
         validate_date(date)?;
         self.put_json(&format!("v1/body_measurements/{date}"), body)
             .await
+            .map_err(|error| no_measurement(error, date))
     }
 
     pub async fn add_workout_picture(
@@ -565,6 +570,7 @@ impl HevyClient {
         let picture = decode_picture(picture)?;
         self.request_json(Method::PUT, &path, Vec::new(), Some(picture))
             .await
+            .map_err(|error| no_measurement(error, date))
     }
 
     async fn get_json(&self, path: &str, query: Vec<(String, String)>) -> Result<Value, HevyError> {
@@ -673,6 +679,16 @@ fn decode_picture(base64: &str) -> Result<(&'static str, Vec<u8>), HevyError> {
     Ok((content_type, bytes))
 }
 
+/// A measurement has no id to look up, only a date that must exist first.
+fn no_measurement(error: HevyError, date: &str) -> HevyError {
+    match error {
+        HevyError::NotFound => HevyError::InvalidInput(format!(
+            "there is no body measurement for {date}; add it with create_body_measurement first"
+        )),
+        other => other,
+    }
+}
+
 fn map_status(status: StatusCode) -> HevyError {
     match status {
         // Not 403: Hevy answers that when the account's plan limit is reached.
@@ -732,8 +748,7 @@ fn pagination(page: Option<u32>, page_size: Option<u32>, max_page_size: u32) -> 
     if requested_size > max_page_size {
         notes.push(format!(
             "page_size {requested_size} is above Hevy's maximum of {max_page_size}; \
-             returned {max_page_size} per page, request page={} for the next ones",
-            page.saturating_add(1)
+             returned {max_page_size} per page, page_count says how many pages there are"
         ));
     } else if requested_size == 0 {
         notes.push("page_size 0 was read as 1".to_owned());
@@ -821,19 +836,78 @@ fn nonempty_optional<'a>(
     }
 }
 
-fn template_matches(template: &Value, needle: &str) -> bool {
-    ["title", "primary_muscle_group", "equipment_category"]
-        .into_iter()
-        .filter_map(|field| template.get(field).and_then(Value::as_str))
-        .chain(
-            template
-                .get("secondary_muscle_groups")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str),
-        )
-        .any(|value| value.to_lowercase().contains(needle))
+/// Puts the sets of an exercise history under their workout. Hevy repeats the
+/// workout on every set, which made up two thirds of a long answer.
+fn by_workout(mut history: Value) -> Value {
+    const WORKOUT: [&str; 3] = ["workout_id", "workout_title", "workout_start_time"];
+    let Some(rows) = history
+        .get_mut("exercise_history")
+        .and_then(Value::as_array_mut)
+    else {
+        return history;
+    };
+    let mut workouts: Vec<Value> = Vec::new();
+    for mut row in std::mem::take(rows) {
+        let Some(set) = row.as_object_mut() else {
+            continue;
+        };
+        let mut workout = serde_json::Map::new();
+        for key in WORKOUT {
+            if let Some(value) = set.remove(key) {
+                workout.insert(key.to_owned(), value);
+            }
+        }
+        set.remove("workout_end_time");
+        set.remove("exercise_template_id");
+        let known = workouts.iter_mut().rev().find(|known| {
+            WORKOUT
+                .iter()
+                .all(|key| known.get(key) == workout.get(*key))
+        });
+        if let Some(sets) = known
+            .and_then(|known| known.get_mut("sets"))
+            .and_then(Value::as_array_mut)
+        {
+            sets.push(row);
+        } else {
+            workout.insert("sets".to_owned(), json!([row]));
+            workouts.push(Value::Object(workout));
+        }
+    }
+    *rows = workouts;
+    history
+}
+
+/// People write `squats`, `pullup` and `abs`; Hevy has `Squat (Barbell)`,
+/// `Pull Up` and `abdominals`.
+fn template_matches(template: &Value, word: &str) -> bool {
+    let word = match word {
+        "abs" => "abdominals",
+        "ups" => "up",
+        _ if word.len() > 3 => word.strip_suffix('s').unwrap_or(word),
+        _ => word,
+    };
+    [
+        "title",
+        "primary_muscle_group",
+        "equipment",
+        "equipment_category",
+    ]
+    .into_iter()
+    .filter_map(|field| template.get(field).and_then(Value::as_str))
+    .chain(
+        template
+            .get("secondary_muscle_groups")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    )
+    .any(|value| {
+        let value = value.to_lowercase();
+        let joined: String = value.chars().filter(|c| c.is_alphanumeric()).collect();
+        value.contains(word) || joined.contains(word)
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -877,13 +951,23 @@ impl WorkoutSetInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ExerciseNoteInput {
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WorkoutExerciseInput {
     /// Required ID returned by list/search/get exercise template tools.
     pub exercise_template_id: String,
     /// Exercises with the same value form a superset. A record you read may call it
     /// `supersets_id`; send that value here.
     pub superset_id: Option<u32>,
+    /// One note. Use `pinned_notes` for several.
     pub notes: Option<String>,
+    /// The notes of this exercise, in order. Hevy then ignores `notes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_notes: Option<Vec<ExerciseNoteInput>>,
     pub sets: Vec<WorkoutSetInput>,
 }
 
@@ -913,6 +997,17 @@ impl WorkoutInput {
                 "workout start_time and end_time must not be empty".to_owned(),
             ));
         }
+        // Hevy would read a time without an offset as UTC.
+        let has_offset = |time: &str| {
+            time.trim()
+                .split_once(['T', 't', ' '])
+                .is_some_and(|(_, clock)| clock.ends_with(['Z', 'z']) || clock.contains(['+', '-']))
+        };
+        if !has_offset(&self.start_time) || !has_offset(&self.end_time) {
+            return Err(HevyError::InvalidInput(
+                "workout start_time and end_time need the user's offset, such as 2026-10-24T18:00:00+08:00".to_owned(),
+            ));
+        }
         for exercise in &self.exercises {
             validate_id(&exercise.exercise_template_id, "exercise_template_id")?;
             for set in &exercise.sets {
@@ -926,7 +1021,9 @@ impl WorkoutInput {
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RepRangeInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub start: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<u32>,
 }
 
@@ -954,7 +1051,11 @@ pub struct RoutineExerciseInput {
     /// `supersets_id`; send that value here.
     pub superset_id: Option<u32>,
     pub rest_seconds: Option<u32>,
+    /// One note. Use `pinned_notes` for several.
     pub notes: Option<String>,
+    /// The notes of this exercise, in order. Hevy then ignores `notes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_notes: Option<Vec<ExerciseNoteInput>>,
     pub sets: Vec<RoutineSetInput>,
 }
 
@@ -964,6 +1065,9 @@ pub struct RoutineInput {
     pub title: String,
     /// Folder id from `list_routine_folders`. Omit for no folder.
     pub folder_id: Option<u64>,
+    /// `get_routine` does not return this. Ask the user before updating a routine: Hevy may
+    /// erase the notes when they are left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
     pub exercises: Vec<RoutineExerciseInput>,
 }
@@ -1035,6 +1139,7 @@ pub enum EquipmentCategory {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CustomExerciseInput {
     pub title: String,
     pub exercise_type: CustomExerciseType,
@@ -1044,6 +1149,7 @@ pub struct CustomExerciseInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CreateExerciseTemplateBody {
     pub exercise: CustomExerciseInput,
 }
@@ -1060,11 +1166,13 @@ impl CreateExerciseTemplateBody {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RoutineFolderInput {
     pub title: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CreateRoutineFolderBody {
     pub routine_folder: RoutineFolderInput,
 }
@@ -1217,7 +1325,7 @@ mod tests {
                 "distance_meters": null, "duration_seconds": null, "custom_metric": null, "rpe": 8.0}]}]
         });
         let routine = json!({
-            "title": "Fixture", "folder_id": 7, "notes": null,
+            "title": "Fixture", "folder_id": 7,
             "exercises": [{"exercise_template_id": "fixture-template", "superset_id": null,
                 "rest_seconds": 90, "notes": null, "sets": [{"type": "normal", "weight_kg": 20.0,
                 "reps": null, "distance_meters": null, "duration_seconds": null,
@@ -1383,6 +1491,106 @@ mod tests {
             shared.search_exercise_templates("bench", None, None).await,
             Err(HevyError::ApiKeyMissing)
         ));
+    }
+
+    #[test]
+    fn everyday_words_find_the_exercise() {
+        let squat = json!({"title": "Squat (Barbell)", "primary_muscle_group": "quadriceps"});
+        let pull = json!({"title": "Pull Up", "primary_muscle_group": "lats"});
+        let bench = json!({"title": "Bench Press (Cable)", "equipment": "machine"});
+        let crunch = json!({"title": "Crunch", "primary_muscle_group": "abdominals"});
+        for (template, word) in [
+            (&squat, "squats"),
+            (&squat, "quads"),
+            (&pull, "ups"),
+            (&pull, "pullup"),
+            (&pull, "pullups"),
+            (&bench, "benchpress"),
+            (&bench, "machine"),
+            (&crunch, "abs"),
+        ] {
+            assert!(template_matches(template, word), "{word}");
+        }
+        assert!(!template_matches(&bench, "abs"));
+        assert!(!template_matches(&squat, "bench"));
+    }
+
+    #[test]
+    fn a_history_names_each_workout_once() {
+        let row = |id: &str, reps: u32| {
+            json!({
+                "workout_id": id, "workout_title": "Push", "workout_start_time": "2026-12-01T10:00:00Z",
+                "workout_end_time": "2026-12-01T11:00:00Z", "exercise_template_id": "79D0BB3A",
+                "reps": reps, "set_type": "normal"
+            })
+        };
+        let grouped =
+            by_workout(json!({"exercise_history": [row("a", 8), row("a", 6), row("b", 5)]}));
+        let workout = |id: &str, sets: Value| {
+            json!({
+                "workout_id": id, "workout_title": "Push",
+                "workout_start_time": "2026-12-01T10:00:00Z", "sets": sets
+            })
+        };
+        assert_eq!(
+            grouped,
+            json!({"exercise_history": [
+                workout("a", json!([{"reps": 8, "set_type": "normal"}, {"reps": 6, "set_type": "normal"}])),
+                workout("b", json!([{"reps": 5, "set_type": "normal"}])),
+            ]})
+        );
+        let other = json!({"message": "x"});
+        assert_eq!(by_workout(other.clone()), other);
+    }
+
+    #[test]
+    fn notes_are_kept_apart_and_left_out_when_not_given() {
+        let mut routine = json!({"title": "Push", "exercises": [{
+            "exercise_template_id": "79D0BB3A", "sets": [],
+            "pinned_notes": [{"content": "a"}, {"content": "b"}]
+        }]});
+        let sent = |value: &Value| {
+            serde_json::to_value(serde_json::from_value::<RoutineInput>(value.clone()).unwrap())
+                .unwrap()
+        };
+        let out = sent(&routine);
+        assert!(out.get("notes").is_none());
+        assert_eq!(
+            out["exercises"][0]["pinned_notes"],
+            routine["exercises"][0]["pinned_notes"]
+        );
+        routine["exercises"][0]["pinned_notes"] = json!([]);
+        assert_eq!(sent(&routine)["exercises"][0]["pinned_notes"], json!([]));
+    }
+
+    #[test]
+    fn a_workout_time_needs_an_offset() {
+        let workout = |start: &str| {
+            serde_json::from_value::<WorkoutInput>(json!({
+                "title": "Push", "start_time": start, "end_time": "2026-12-27T01:00:00Z",
+                "is_private": false, "exercises": []
+            }))
+            .unwrap()
+            .validate()
+        };
+        assert!(workout("2026-12-27T00:10:00").is_err());
+        assert!(workout("2026-12-27").is_err());
+        for start in [
+            "2026-12-27T00:10:00+08:00",
+            "2026-12-26T16:10:00Z",
+            "2026-12-26T12:10:00-04:00",
+        ] {
+            assert!(workout(start).is_ok(), "{start}");
+        }
+    }
+
+    #[test]
+    fn unknown_fields_of_a_new_exercise_or_folder_are_refused() {
+        let folder = json!({"routine_folder": {"title": "PPL", "colour": "red"}});
+        assert!(serde_json::from_value::<CreateRoutineFolderBody>(folder).is_err());
+        let exercise = json!({"exercise": {"title": "x", "exercise_type": "weight_reps", "equipment_category": "barbell", "muscle_group": "chest", "other_muscles": [], "notes": "x"}});
+        let error = serde_json::from_value::<CreateExerciseTemplateBody>(exercise).unwrap_err();
+        assert!(error.to_string().contains("notes"), "{error}");
     }
 
     #[tokio::test]
@@ -1618,7 +1826,7 @@ mod tests {
         let note = response[PAGINATION_NOTE_KEY].as_str().unwrap();
         assert!(note.contains("page_size 50"), "{note}");
         assert!(note.contains("maximum of 10"), "{note}");
-        assert!(note.contains("page=2"), "{note}");
+        assert!(note.contains("page_count"), "{note}");
     }
 
     #[tokio::test]
@@ -1663,7 +1871,7 @@ mod tests {
         assert!(note.contains("page_size 0"), "{note}");
         let big = pagination(Some(3), Some(500), MAX_TEMPLATE_PAGE_SIZE);
         assert_eq!((big.page, big.page_size), (3, MAX_TEMPLATE_PAGE_SIZE));
-        assert!(big.note.unwrap().contains("page=4"));
+        assert!(big.note.unwrap().contains("page_count"));
         let at_max = pagination(
             Some(2),
             Some(MAX_STANDARD_PAGE_SIZE),
@@ -1767,6 +1975,7 @@ mod tests {
                 exercise_template_id: "D04AC939".to_owned(),
                 superset_id: None,
                 notes: None,
+                pinned_notes: None,
                 sets: vec![WorkoutSetInput {
                     set_type: WorkoutSetType::Normal,
                     weight_kg: Some(100.0),
