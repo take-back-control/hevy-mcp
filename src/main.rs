@@ -3,6 +3,7 @@
 //! Each MCP request carries a Hevy API key as its bearer token. Tool calls
 //! forward that request-scoped value to the official Hevy REST API.
 
+mod answer;
 mod audit;
 mod auth;
 mod config;

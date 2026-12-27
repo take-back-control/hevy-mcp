@@ -16,6 +16,7 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - The tool list is shorter: schemas no longer repeat names and empty defaults.
+- Entries of a list no longer carry fields that are empty (`null`, `""`, `[]`), which makes long answers shorter.
 - MCP library rmcp 3.17. A malformed request is answered with 400.
 - Server addresses in the settings must not contain a user name or password.
 - A new session no longer builds the tool list again.

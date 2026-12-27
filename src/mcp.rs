@@ -138,7 +138,7 @@ impl HevyMcpService {
                 }
                 error
             })?;
-            Ok(rmcp::model::CallToolResult::structured(value))
+            Ok(rmcp::model::CallToolResult::structured(crate::answer::without_empty_fields(value)))
         }
         .instrument(span.clone())
         .await;
