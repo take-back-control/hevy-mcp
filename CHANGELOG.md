@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows
 
 - Workouts, exercise history and body measurements appear as a list and charts in clients that support MCP Apps. Other clients get the same text as before.
 - `list_pinned_notes`, `create_pinned_note`, `update_pinned_note` and `delete_pinned_note` for the notes Hevy shows on an exercise.
+- `add_workout_picture` and `set_body_picture` upload a JPEG, PNG or WebP picture of up to 1.4 MB. The view shows the pictures of a workout, and progress pictures after a click.
 - `HEVY_MCP_READ_ONLY`, `HEVY_MCP_TOOLS` and `HEVY_MCP_DISABLED_TOOLS` choose which tools the server offers.
 - `--check-config` checks the settings and prints which tools are on, without starting the server.
 - The server's address shows a page with instructions for connecting when opened in a browser.

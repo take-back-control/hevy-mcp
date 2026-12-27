@@ -8,6 +8,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use reqwest::header::CONTENT_TYPE;
 use reqwest::{Method, StatusCode};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
@@ -31,6 +34,7 @@ const TEMPLATE_CACHE_TTL: Duration = Duration::from_mins(5);
 const TEMPLATE_CACHE_KEYS: usize = 16;
 const TEMPLATE_CACHE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ERROR_BYTES: usize = 4096;
+const JSON: &str = "application/json";
 
 #[derive(Default)]
 struct TemplateCache {
@@ -543,6 +547,26 @@ impl HevyClient {
             .await
     }
 
+    pub async fn add_workout_picture(
+        &self,
+        workout_id: &str,
+        picture: &str,
+    ) -> Result<Value, HevyError> {
+        validate_id(workout_id, "workout_id")?;
+        let path = format!("v1/workouts/{workout_id}/images");
+        let picture = decode_picture(picture)?;
+        self.request_json(Method::POST, &path, Vec::new(), Some(picture))
+            .await
+    }
+
+    pub async fn set_body_picture(&self, date: &str, picture: &str) -> Result<Value, HevyError> {
+        validate_date(date)?;
+        let path = format!("v1/body_measurements/{date}/image");
+        let picture = decode_picture(picture)?;
+        self.request_json(Method::PUT, &path, Vec::new(), Some(picture))
+            .await
+    }
+
     async fn get_json(&self, path: &str, query: Vec<(String, String)>) -> Result<Value, HevyError> {
         self.request_json(Method::GET, path, query, None).await
     }
@@ -552,8 +576,8 @@ impl HevyClient {
         path: &str,
         body: &T,
     ) -> Result<Value, HevyError> {
-        let body = serde_json::to_value(body).map_err(HevyError::Serialization)?;
-        self.request_json(Method::POST, path, Vec::new(), Some(body))
+        let body = serde_json::to_vec(body).map_err(HevyError::Serialization)?;
+        self.request_json(Method::POST, path, Vec::new(), Some((JSON, body)))
             .await
     }
 
@@ -562,8 +586,8 @@ impl HevyClient {
         path: &str,
         body: &T,
     ) -> Result<Value, HevyError> {
-        let body = serde_json::to_value(body).map_err(HevyError::Serialization)?;
-        self.request_json(Method::PUT, path, Vec::new(), Some(body))
+        let body = serde_json::to_vec(body).map_err(HevyError::Serialization)?;
+        self.request_json(Method::PUT, path, Vec::new(), Some((JSON, body)))
             .await
     }
 
@@ -572,7 +596,7 @@ impl HevyClient {
         method: Method,
         path: &str,
         query: Vec<(String, String)>,
-        body: Option<Value>,
+        body: Option<(&'static str, Vec<u8>)>,
     ) -> Result<Value, HevyError> {
         let api_key = self.api_key.as_deref().ok_or(HevyError::ApiKeyMissing)?;
         let url = self
@@ -584,8 +608,8 @@ impl HevyClient {
             .request(method, url)
             .header("api-key", api_key)
             .query(&query);
-        if let Some(body) = body {
-            request = request.json(&body);
+        if let Some((content_type, body)) = body {
+            request = request.header(CONTENT_TYPE, content_type).body(body);
         }
         let mut response = request.send().await.map_err(HevyError::Transport)?;
         let status = response.status();
@@ -611,6 +635,40 @@ impl HevyClient {
         }
         serde_json::from_slice(&bytes).map_err(HevyError::InvalidJson)
     }
+}
+
+/// The bytes of a base64 picture and its type, read from the bytes.
+fn decode_picture(base64: &str) -> Result<(&'static str, Vec<u8>), HevyError> {
+    let bytes = STANDARD.decode(base64.trim()).map_err(|_| {
+        HevyError::InvalidInput(
+            "image_base64 is not base64; send the file's bytes only, without `data:`".to_owned(),
+        )
+    })?;
+    let content_type = match bytes.as_slice() {
+        [0xff, 0xd8, 0xff, ..] => "image/jpeg",
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => "image/webp",
+        _ => {
+            return Err(HevyError::InvalidInput(
+                "image_base64 must be a JPEG, PNG or WebP picture".to_owned(),
+            ));
+        }
+    };
+    Ok((content_type, bytes))
 }
 
 fn map_status(status: StatusCode) -> HevyError {
@@ -1046,6 +1104,45 @@ mod tests {
     use super::*;
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn pictures_are_sent_as_files_with_their_type() {
+        use wiremock::matchers::body_bytes;
+        let server = MockServer::start().await;
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0, 1];
+        let png = *b"\x89PNG\r\n";
+        Mock::given(method("POST"))
+            .and(path("/v1/workouts/w-1/images"))
+            .and(header("content-type", "image/jpeg"))
+            .and(body_bytes(jpeg))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": "w-1"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/v1/body_measurements/2026-12-27/image"))
+            .and(header("content-type", "image/png"))
+            .and(body_bytes(png))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"date": "2026-12-27"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri()).unwrap().with_api_key("key");
+        let picture = STANDARD.encode(jpeg);
+        let added = client.add_workout_picture("w-1", &picture).await.unwrap();
+        assert_eq!(added, json!({"id": "w-1"}));
+        client
+            .set_body_picture("2026-12-27", &STANDARD.encode(png))
+            .await
+            .unwrap();
+
+        // Refused here: nothing more reaches Hevy.
+        for wrong in ["", "data:image/jpeg;base64,/9j/", "R0lGODlh"] {
+            assert!(client.add_workout_picture("w-1", wrong).await.is_err());
+        }
+        assert!(client.add_workout_picture("../x", &picture).await.is_err());
+        assert!(client.set_body_picture("today", &picture).await.is_err());
+    }
 
     #[tokio::test]
     async fn pinned_notes_are_listed_written_and_deleted() {

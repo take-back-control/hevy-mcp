@@ -1,4 +1,4 @@
-const state = { data: null, open: null, metric: null, shown: 10 };
+const state = { data: null, open: null, metric: null, shown: 10, pictures: false };
 const num = (n, digits = 1) => new Intl.NumberFormat(host.locale, { maximumFractionDigits: digits }).format(n);
 const day = (text, options = { day: "numeric", month: "short", year: "numeric" }) => {
   const only = /^\d{4}-\d\d-\d\d$/.test(text || ""), date = new Date(only ? text + "T12:00:00Z" : text || NaN);
@@ -21,12 +21,25 @@ function sets(list) {
   return groups.map((g) => (g.n > 1 ? `${g.n} × (${g.text})` : g.text)).join("\n");
 }
 const volume = (w) => (w.exercises || []).flatMap((e) => e.sets || []).filter(working).reduce((sum, s) => sum + (s.weight_kg || 0) * (s.reps || 0), 0);
+/** Pictures as [address, description, caption]. The client lets the page load them from Hevy's store only. */
+function pictures(list) {
+  const shown = list.filter(([url]) => webLink(url)?.origin === "https://d2l9nsnmtah87f.cloudfront.net");
+  const box = h("div", { class: "pics" }, shown.map(([url, alt, caption]) => {
+    const image = h("img", { src: url, alt, referrerpolicy: "no-referrer" }), figure = h("figure", {}, image, caption && h("figcaption", {}, caption));
+    image.addEventListener("error", () => {
+      figure.remove();
+      if (!box.firstChild) box.append(h("p", { class: "muted" }, "The pictures could not be loaded here."));
+    });
+    return figure;
+  }));
+  return shown.length > 0 && box;
+}
 function workout(w) {
   const open = state.open === w.id, kilos = volume(w), took = (new Date(w.end_time) - new Date(w.start_time)) / 1000, n = (w.exercises || []).reduce((sum, e) => sum + (e.sets || []).length, 0);
   return h("article", { class: "w" }, h("button", { "data-key": w.id, "aria-expanded": String(open), onclick: () => { state.open = open ? null : w.id; draw(w.id); } },
       h("span", {}, h("strong", {}, w.title || "Workout"), h("small", {}, [day(w.start_time, { weekday: "short", day: "numeric", month: "short" }), took > 0 && span(Math.round(took / 60) * 60), `${count((w.exercises || []).length, "exercise")}, ${count(n, "set")}`].filter(Boolean).join(" · "))),
       kilos > 0 && h("span", { class: "num" }, h("b", {}, num(kilos, 0)), " kg", h("small", {}, "lifted"))),
-    open && h("div", { class: "ex" }, w.description && h("p", { class: "muted" }, w.description), (w.exercises || []).map((e) => h("div", {}, h("span", {}, e.title, e.notes && h("small", {}, e.notes)), h("span", { class: "sets", style: { "white-space": "pre-line" } }, sets(e.sets))))));
+    open && h("div", { class: "ex" }, w.description && h("p", { class: "muted" }, w.description), pictures((w.media || []).map((m) => (m.type === "video" ? [m.thumbnail_url, `Video of ${w.title || "the workout"}`, "Video"] : [m.url, `Picture of ${w.title || "the workout"}`]))), (w.exercises || []).map((e) => h("div", {}, h("span", {}, e.title, e.notes && h("small", {}, e.notes)), h("span", { class: "sets", style: { "white-space": "pre-line" } }, sets(e.sets))))));
 }
 /** Line over time: points are [ISO date, value], oldest first. */
 function chart(points, unit, name) {
@@ -63,7 +76,10 @@ function measurements(rows) {
     left_bicep_cm: ["Left biceps", "cm"], right_bicep_cm: ["Right biceps", "cm"], left_forearm_cm: ["Left forearm", "cm"], right_forearm_cm: ["Right forearm", "cm"], left_thigh: ["Left thigh", "cm"], right_thigh: ["Right thigh", "cm"], left_calf: ["Left calf", "cm"], right_calf: ["Right calf", "cm"] }, options = {}, sorted = [...rows].sort((a, b) => String(a.date).localeCompare(String(b.date)));
   for (const [key, [name, unit]] of Object.entries(names)) { const points = sorted.filter((r) => typeof r[key] === "number" && !isNaN(new Date(r.date || NaN))).map((r) => [r.date, r[key]]); if (points.length) options[name] = { unit, points }; }
   const picker = pickMetric(options), chosen = options[state.metric];
-  return [h("header", { class: "top" }, h("div", {}, h("h1", {}, "Body measurements"), h("span", { class: "muted" }, count(rows.length, "entry", "entries"))), picker || ""), chosen ? chart(chosen.points, chosen.unit, state.metric) : h("p", { class: "note" }, "No values to show.")];
+  const taken = sorted.filter((r) => r.picture_url).reverse();
+  return [h("header", { class: "top" }, h("div", {}, h("h1", {}, "Body measurements"), h("span", { class: "muted" }, count(rows.length, "entry", "entries"))), picker || ""), chosen ? chart(chosen.points, chosen.unit, state.metric) : taken.length === 0 && h("p", { class: "note" }, "No values to show."),
+    taken.length > 0 && h("button", { class: "btn", "data-key": "pictures", "aria-expanded": String(state.pictures), onclick: () => { state.pictures = !state.pictures; draw("pictures"); } }, state.pictures ? "Hide pictures" : `Show ${count(taken.length, "picture")}`),
+    state.pictures && pictures(taken.map((r) => [r.picture_url, `Progress picture, ${day(r.date)}`, day(r.date)]))];
 }
 function draw(focus) {
   const d = state.data;

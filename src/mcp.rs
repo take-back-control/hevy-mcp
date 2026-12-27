@@ -428,6 +428,22 @@ struct DeletePinnedNoteParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct AddWorkoutPictureParams {
+    /// Workout id from `list_workouts`.
+    workout_id: String,
+    /// The file as base64: JPEG, PNG or WebP, up to 1.4 MB. Hevy shrinks it to 800 x 800.
+    image_base64: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct SetBodyPictureParams {
+    /// Date of a measurement from `list_body_measurements`, as `YYYY-MM-DD`.
+    date: String,
+    /// The file as base64: JPEG, PNG or WebP, up to 1.4 MB. Hevy shrinks it to 900 x 1200.
+    image_base64: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ExerciseHistoryParams {
     /// Exercise template id from `search_exercise_templates`.
     exercise_template_id: String,
@@ -578,6 +594,32 @@ impl HevyMcpService {
             Some(&params.workout_id),
             Category::Write,
             hevy.update_workout(&params.workout_id, &params.workout),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Add a picture to a workout. A workout holds up to 3 pictures and videos; the Hevy API cannot remove one.",
+        annotations(
+            title = "Add workout picture",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn add_workout_picture(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(params): Parameters<AddWorkoutPictureParams>,
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let hevy = self.hevy_from_context(&context)?;
+        self.run_hevy_call(
+            &context,
+            "add_workout_picture",
+            Some(&params.workout_id),
+            Category::Write,
+            hevy.add_workout_picture(&params.workout_id, &params.image_base64),
         )
         .await
     }
@@ -1161,6 +1203,32 @@ impl HevyMcpService {
         )
         .await
     }
+
+    #[tool(
+        description = "Set the progress picture of an existing body measurement, replacing the one it has.",
+        annotations(
+            title = "Set progress picture",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn set_body_picture(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(params): Parameters<SetBodyPictureParams>,
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let hevy = self.hevy_from_context(&context)?;
+        self.run_hevy_call(
+            &context,
+            "set_body_picture",
+            Some(&params.date),
+            Category::Write,
+            hevy.set_body_picture(&params.date, &params.image_base64),
+        )
+        .await
+    }
 }
 
 // `unused_async_trait_impl` (new in clippy 1.98) fires on the `ServerHandler`
@@ -1441,6 +1509,7 @@ mod tests {
             ("get_workout", READ),
             ("create_workout", CREATE),
             ("update_workout", REPLACE),
+            ("add_workout_picture", CREATE),
             ("count_workouts", READ),
             ("list_workout_events", READ),
             ("list_routines", READ),
@@ -1463,6 +1532,7 @@ mod tests {
             ("get_body_measurement", READ),
             ("create_body_measurement", CREATE),
             ("update_body_measurement", REPLACE),
+            ("set_body_picture", REPLACE),
         ];
         let tools = HevyMcpService::hevy_router().list_all();
         let mut names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();

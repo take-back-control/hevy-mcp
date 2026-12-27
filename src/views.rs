@@ -1,7 +1,8 @@
 //! Interactive views for clients that support MCP Apps (spec 2026-01-26).
 //!
 //! A view is a static page. The client shows it next to a tool result and hands
-//! it that result; the page has no network access and no credentials. Clients
+//! it that result; the page can load Hevy's pictures, but has no other network
+//! access and no credentials. Clients
 //! without support ignore the metadata and show the result as before.
 
 use rmcp::ErrorData;
@@ -11,6 +12,9 @@ use std::sync::Arc;
 
 const EXTENSION: &str = "io.modelcontextprotocol/ui";
 const MIME_TYPE: &str = "text/html;profile=mcp-app";
+/// Where Hevy keeps the pictures of its users. The page may load pictures from
+/// here and nothing from anywhere else.
+const PICTURES: &str = "https://d2l9nsnmtah87f.cloudfront.net";
 
 struct View {
     uri: &'static str,
@@ -141,8 +145,9 @@ pub fn read(uri: &str) -> Result<ResourceContents, ErrorData> {
         uri: view.uri.to_owned(),
         mime_type: Some(MIME_TYPE.to_owned()),
         text: view.html.to_owned(),
-        // No domains: the client blocks every request the page could make.
-        meta: Some(meta(json!({ "csp": {}, "prefersBorder": true }))),
+        meta: Some(meta(
+            json!({ "csp": { "resourceDomains": [PICTURES] }, "prefersBorder": true }),
+        )),
     })
 }
 
@@ -200,6 +205,11 @@ mod tests {
             assert_eq!(html.matches("<script").count(), 1, "{uri}");
             assert_eq!(html.matches("</script").count(), 1, "{uri}");
         }
+    }
+
+    #[test]
+    fn the_view_loads_pictures_from_the_one_allowed_address() {
+        assert!(VIEWS[0].html.contains(PICTURES));
     }
 
     #[test]

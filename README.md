@@ -15,6 +15,7 @@ for services you run or own.
 | `get_workout` | read | One workout by id. |
 | `create_workout` | write · additive | Create a workout. |
 | `update_workout` | write · destructive | Replace a workout by id. |
+| `add_workout_picture` | write · additive | Add a picture to a workout, up to 3 per workout. |
 | `count_workouts` | read | Number of workouts on the account. |
 | `list_workout_events` | read | Workout update and delete events, optionally since an ISO 8601 instant. |
 | `list_routines` | read | Routines. |
@@ -37,6 +38,7 @@ for services you run or own.
 | `get_body_measurement` | read | The body measurement for one `YYYY-MM-DD` date. |
 | `create_body_measurement` | write · additive | Create a body measurement for a date. |
 | `update_body_measurement` | write · destructive | Replace the body measurement for a date. |
+| `set_body_picture` | write · destructive | Set the progress picture of a body measurement. |
 
 *Access* comes from each tool's MCP annotations (`readOnlyHint`, `destructiveHint`,
 `idempotentHint`, `openWorldHint`). Clients use them to decide what to confirm with you
@@ -95,7 +97,7 @@ your client. [`.env.example`](.env.example) lists every variable for use with `-
 
 Clients that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview)
 show workouts, exercise history and body measurements. The view is a
-static page without network access; other clients get the same result as text.
+static page that can load only pictures from Hevy's store; other clients get the same result as text.
 
 ## Connecting a client
 
