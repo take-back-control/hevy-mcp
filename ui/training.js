@@ -23,16 +23,18 @@ function sets(list) {
 const volume = (w) => (w.exercises || []).flatMap((e) => e.sets || []).filter(working).reduce((sum, s) => sum + (s.weight_kg || 0) * (s.reps || 0), 0);
 /** Pictures as [address, description, caption]. The client lets the page load them from Hevy's store only. */
 function pictures(list) {
+  if (!list.length) return false;
+  const failed = () => h("p", { class: "muted" }, "The pictures could not be loaded here.");
   const shown = list.filter(([url]) => webLink(url)?.origin === "https://d2l9nsnmtah87f.cloudfront.net");
   const box = h("div", { class: "pics" }, shown.map(([url, alt, caption]) => {
     const image = h("img", { src: url, alt, referrerpolicy: "no-referrer" }), figure = h("figure", {}, image, caption && h("figcaption", {}, caption));
     image.addEventListener("error", () => {
       figure.remove();
-      if (!box.firstChild) box.append(h("p", { class: "muted" }, "The pictures could not be loaded here."));
+      if (!box.firstChild) box.append(failed());
     });
     return figure;
   }));
-  return shown.length > 0 && box;
+  return shown.length ? box : failed();
 }
 function workout(w) {
   const open = state.open === w.id, kilos = volume(w), took = (new Date(w.end_time) - new Date(w.start_time)) / 1000, n = (w.exercises || []).reduce((sum, e) => sum + (e.sets || []).length, 0);

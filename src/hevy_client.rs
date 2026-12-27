@@ -286,11 +286,14 @@ impl HevyClient {
             note,
         } = pagination(page, page_size, MAX_TEMPLATE_PAGE_SIZE);
         let templates = self.search_templates().await?;
-        let matches: Vec<Value> = templates
+        // The words as typed come first: `lats` is a muscle, `lat` also begins
+        // Lateral Raise.
+        let (mut matches, similar): (Vec<Value>, Vec<Value>) = templates
             .iter()
             .filter(|template| words.iter().all(|word| template_matches(template, word)))
             .cloned()
-            .collect();
+            .partition(|template| words.iter().all(|word| template_contains(template, word)));
+        matches.extend(similar);
 
         let total = matches.len();
         let page_size_usize = usize::try_from(page_size).unwrap_or(usize::MAX);
@@ -531,6 +534,12 @@ impl HevyClient {
         validate_date(date)?;
         self.get_json(&format!("v1/body_measurements/{date}"), Vec::new())
             .await
+            .map_err(|error| match error {
+                HevyError::NotFound => HevyError::InvalidInput(format!(
+                    "there is no body measurement for {date}; list_body_measurements shows the dates that have one"
+                )),
+                other => other,
+            })
     }
 
     pub async fn create_body_measurement(
@@ -881,12 +890,16 @@ fn by_workout(mut history: Value) -> Value {
 /// People write `squats`, `pullup` and `abs`; Hevy has `Squat (Barbell)`,
 /// `Pull Up` and `abdominals`.
 fn template_matches(template: &Value, word: &str) -> bool {
-    let word = match word {
+    let similar = match word {
         "abs" => "abdominals",
         "ups" => "up",
         _ if word.len() > 3 => word.strip_suffix('s').unwrap_or(word),
         _ => word,
     };
+    template_contains(template, word) || template_contains(template, similar)
+}
+
+fn template_contains(template: &Value, word: &str) -> bool {
     [
         "title",
         "primary_muscle_group",
@@ -1619,6 +1632,39 @@ mod tests {
             client.search_exercise_templates("(", None, None).await,
             Err(HevyError::InvalidInput(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn the_words_as_typed_come_first() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/exercise_templates"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "page_count": 1,
+                "exercise_templates": [
+                    {"title": "Lateral Raise", "primary_muscle_group": "shoulders"},
+                    {"title": "Crunch", "primary_muscle_group": "abdominals"},
+                    {"title": "Abs Circuit", "primary_muscle_group": "other"},
+                    {"title": "Pull Up", "primary_muscle_group": "lats"}
+                ]
+            })))
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri()).unwrap().with_api_key("key");
+        for (query, expected) in [
+            ("abs", json!(["Abs Circuit", "Crunch"])),
+            ("abs circuit", json!(["Abs Circuit"])),
+            ("lats", json!(["Pull Up", "Lateral Raise"])),
+        ] {
+            let result = client.search_exercise_templates(query, None, None).await;
+            let found = result.unwrap()["exercise_templates"].clone();
+            let titles: Vec<&Value> = found
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| &t["title"])
+                .collect();
+            assert_eq!(json!(titles), expected, "{query}");
+        }
     }
 
     #[tokio::test]
