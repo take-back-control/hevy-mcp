@@ -10,6 +10,11 @@ All notable changes to this project are documented here. The format follows
 
 - A call that lacks fields inside an object or a list is told all of them at once, each with its place and description. Before, only the first name came back.
 
+### Fixed
+
+- A body measurement for a day that does not exist, such as `2026-02-30`, is refused here.
+- An unknown field in `create_body_measurement` is answered with the valid names.
+
 ## [0.8.0] - 2026-12-28
 
 ### Changed

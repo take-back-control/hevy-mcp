@@ -830,6 +830,21 @@ fn validate_date(date: &str) -> Result<(), HevyError> {
             "date must use YYYY-MM-DD".to_owned(),
         ));
     }
+    let number = |part: &str| part.parse::<u32>().unwrap_or(0);
+    let (year, month, day) = (number(&date[..4]), number(&date[5..7]), number(&date[8..]));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        1..=12 => 31,
+        _ => 0,
+    };
+    if !(1..=days).contains(&day) {
+        return Err(HevyError::InvalidInput(format!(
+            "there is no day {date} in the calendar"
+        )));
+    }
     Ok(())
 }
 
@@ -1190,12 +1205,29 @@ pub struct CreateRoutineFolderBody {
     pub routine_folder: RoutineFolderInput,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BodyMeasurementInput {
     pub date: String,
     #[serde(flatten)]
     pub measurements: UpdateBodyMeasurementInput,
+}
+
+/// The derived code would refuse an unknown field without naming the valid
+/// ones, because of `flatten`.
+impl<'de> Deserialize<'de> for BodyMeasurementInput {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut fields = serde_json::Map::deserialize(deserializer)?;
+        let date = fields
+            .remove("date")
+            .ok_or_else(|| D::Error::missing_field("date"))?;
+        Ok(Self {
+            date: serde_json::from_value(date).map_err(D::Error::custom)?,
+            measurements: serde_json::from_value(Value::Object(fields))
+                .map_err(D::Error::custom)?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1989,15 +2021,36 @@ mod tests {
         assert!(!debug.contains("never-print-this-key"));
     }
 
-    /// serde does not document `deny_unknown_fields` together with the
-    /// `flatten` in `BodyMeasurementInput` as supported.
+    #[test]
+    fn a_date_must_exist() {
+        for date in ["2024-02-29", "2000-02-29", "2026-12-31", "2026-04-30"] {
+            assert!(validate_date(date).is_ok(), "{date}");
+        }
+        for date in [
+            "2026-02-29",
+            "1900-02-29",
+            "2026-04-31",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-01-00",
+        ] {
+            let error = validate_date(date).unwrap_err().to_string();
+            assert!(error.contains(date), "{error}");
+        }
+    }
+
     #[test]
     fn write_inputs_reject_unknown_fields() {
         let create = |field: &str| {
             serde_json::from_value::<BodyMeasurementInput>(json!({"date": "2026-10-24", field: 80}))
         };
         assert_eq!(create("waist").unwrap().measurements.waist, Some(80.0));
-        assert!(create("waist_cm").is_err());
+        let error = create("waist_cm").unwrap_err().to_string();
+        assert!(
+            error.contains("`waist_cm`") && error.contains("`waist`"),
+            "{error}"
+        );
+        assert!(serde_json::from_value::<BodyMeasurementInput>(json!({"waist": 80})).is_err());
         assert!(
             serde_json::from_value::<UpdateBodyMeasurementInput>(json!({"waist_cm": 80})).is_err()
         );
