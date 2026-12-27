@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- A call that lacks fields inside an object or a list is told all of them at once, each with its place and description. Before, only the first name came back.
+
 ## [0.8.0] - 2026-12-28
 
 ### Changed
