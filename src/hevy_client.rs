@@ -854,6 +854,7 @@ fn validate_date(date: &str) -> Result<(), HevyError> {
 /// Checks the day at the start of an ISO 8601 date or time.
 fn validate_day_of(value: &str, field: &str) -> Result<(), HevyError> {
     if value
+        .trim_start()
         .get(..10)
         .is_some_and(|day| validate_date(day).is_ok())
     {
@@ -2057,6 +2058,7 @@ mod tests {
             assert!(error.contains(date), "{error}");
         }
         assert!(validate_day_of("2026-04-30T10:00:00Z", "since").is_ok());
+        assert!(validate_day_of(" 2026-04-30T10:00:00Z", "since").is_ok());
         for value in ["2026-04-31T10:00:00Z", "garbage", "", "2026-04-3é"] {
             assert!(validate_day_of(value, "since").is_err(), "{value}");
         }
