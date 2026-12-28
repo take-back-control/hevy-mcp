@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The start page and the README name the current menus of Claude.
 - A call that lacks fields inside an object or a list is told all of them at once, each with its place and description. Before, only the first name came back.
 
 ### Fixed

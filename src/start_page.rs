@@ -16,7 +16,7 @@ const PURPOSE: &str =
 const CONNECT: &[(&str, &str)] = &[
     (
         "Claude (web, desktop, mobile)",
-        "Settings, Connectors, Add custom connector, then paste the address and give your Hevy API key as the bearer token.",
+        "Customize, Connectors, Add, Add custom connector, then paste the address. As the sign-in method choose API key, enter your Hevy API key and send it as Authorization: Bearer.",
     ),
     (
         "Claude Code",

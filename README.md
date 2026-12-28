@@ -103,7 +103,7 @@ static page that can load only pictures from Hevy's store; other clients get the
 
 | Client | How |
 |---|---|
-| Claude (web, desktop, mobile) | Settings → Connectors → Add custom connector → `https://<your-host>/mcp`, with your Hevy API key as the bearer |
+| Claude (web, desktop, mobile) | Customize → Connectors → Add → Add custom connector → `https://<your-host>/mcp`, sign-in method "API key", sent as `Authorization: Bearer`. On a Team or Enterprise plan everyone who uses the connector shares the one key you enter, and so one Hevy account |
 | Claude Code | `claude mcp add --transport http hevy https://<your-host>/mcp --header "Authorization: Bearer <Hevy API key>"` |
 | Other | Any client that speaks MCP Streamable HTTP and can send a static bearer |
 
