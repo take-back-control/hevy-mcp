@@ -44,7 +44,7 @@ for services you run or own.
 `idempotentHint`, `openWorldHint`). Clients use them to decide what to confirm with you
 first.
 
-The `update_*` tools replace the whole record: fields you leave out become null in Hevy.
+`update_workout` and `update_routine` replace the whole record: fields you leave out become null in Hevy. `update_body_measurement` keeps them.
 Workout, routine and measurement writes refuse unknown fields, so remove extras such as `id`
 and `index` from a record you read before sending it back. `distance_meters` takes whole
 meters, so round a fractional value. If a record has `supersets_id`,

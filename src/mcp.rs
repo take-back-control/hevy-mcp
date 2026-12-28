@@ -22,8 +22,8 @@ use crate::audit::{
 use crate::auth::AccessToken;
 use crate::hevy_client::{
     BodyMeasurementInput, CreateExerciseTemplateBody, CreateRoutineFolderBody, DEFAULT_PAGE_SIZE,
-    HevyClient, HevyError, MAX_STANDARD_PAGE_SIZE, MAX_TEMPLATE_PAGE_SIZE, RoutineInput,
-    UpdateBodyMeasurementInput, WorkoutInput,
+    HevyClient, HevyError, MAX_STANDARD_PAGE_SIZE, MAX_TEMPLATE_PAGE_SIZE, MeasurementChanges,
+    RoutineInput, UpdateBodyMeasurementInput, WorkoutInput,
 };
 use crate::missing::{short_errors, wrong_arguments};
 use crate::rate_limit::{Category, Limiter};
@@ -470,7 +470,8 @@ struct CreateBodyMeasurementParams {
 struct UpdateBodyMeasurementParams {
     /// Measurement date in YYYY-MM-DD format.
     date: String,
-    body: UpdateBodyMeasurementInput,
+    #[schemars(with = "UpdateBodyMeasurementInput")]
+    body: MeasurementChanges,
 }
 
 #[tool_router(router = hevy_router)]
@@ -1179,7 +1180,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "Replace the body measurement at a YYYY-MM-DD date. Omitted measurement fields become null in Hevy.",
+        description = "Change the body measurement of a YYYY-MM-DD date. Fields left out keep their value; null empties one.",
         annotations(
             title = "Update body measurement",
             read_only_hint = false,

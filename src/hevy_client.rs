@@ -563,18 +563,39 @@ impl HevyClient {
         body: &BodyMeasurementInput,
     ) -> Result<Value, HevyError> {
         validate_date(&body.date)?;
-        self.post_json("v1/body_measurements", body).await
+        let answer = self.post_json("v1/body_measurements", body).await?;
+        let sent = serde_json::to_value(body).map_err(HevyError::Serialization)?;
+        Ok(answer_or(answer, sent))
     }
 
     pub async fn update_body_measurement(
         &self,
         date: &str,
-        body: &UpdateBodyMeasurementInput,
+        changes: &MeasurementChanges,
     ) -> Result<Value, HevyError> {
         validate_date(date)?;
-        self.put_json(&format!("v1/body_measurements/{date}"), body)
+        let path = format!("v1/body_measurements/{date}");
+        let stored = self
+            .get_json(&path, Vec::new())
             .await
-            .map_err(|error| no_measurement(error, date))
+            .map_err(|error| no_measurement(error, date))?;
+        if stored["date"].as_str().is_none() {
+            return Err(HevyError::InvalidResponse(
+                "body measurement without a date",
+            ));
+        }
+        // Hevy empties what is left out.
+        let mut body = serde_json::to_value(UpdateBodyMeasurementInput::default())
+            .map_err(HevyError::Serialization)?;
+        for (name, value) in body.as_object_mut().into_iter().flatten() {
+            *value = changes.0.get(name).unwrap_or_else(|| &stored[name]).clone();
+        }
+        let answer = self
+            .put_json(&path, &body)
+            .await
+            .map_err(|error| no_measurement(error, date))?;
+        body["date"] = Value::from(date);
+        Ok(answer_or(answer, body))
     }
 
     pub async fn add_workout_picture(
@@ -705,6 +726,18 @@ fn decode_picture(base64: &str) -> Result<(&'static str, Vec<u8>), HevyError> {
         }
     };
     Ok((content_type, bytes))
+}
+
+/// Hevy answers a stored measurement with an empty object.
+fn answer_or(answer: Value, mut sent: Value) -> Value {
+    if let Some(fields) = sent.as_object_mut() {
+        fields.retain(|_, value| !value.is_null());
+    }
+    match answer {
+        Value::Object(fields) if fields.is_empty() => sent,
+        Value::Null => sent,
+        answer => answer,
+    }
 }
 
 /// A measurement has no id to look up, only a date that must exist first.
@@ -971,10 +1004,11 @@ fn template_contains(template: &Value, word: &str) -> bool {
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkoutSetType {
     Warmup,
+    #[default]
     Normal,
     Failure,
     Dropset,
@@ -985,6 +1019,7 @@ pub enum WorkoutSetType {
 pub struct WorkoutSetInput {
     #[serde(rename = "type")]
     #[schemars(rename = "type")]
+    #[serde(default)]
     pub set_type: WorkoutSetType,
     pub weight_kg: Option<f64>,
     pub reps: Option<u32>,
@@ -1095,6 +1130,7 @@ pub struct RepRangeInput {
 pub struct RoutineSetInput {
     #[serde(rename = "type")]
     #[schemars(rename = "type")]
+    #[serde(default)]
     pub set_type: WorkoutSetType,
     pub weight_kg: Option<f64>,
     pub reps: Option<u32>,
@@ -1209,6 +1245,7 @@ pub struct CustomExerciseInput {
     pub exercise_type: CustomExerciseType,
     pub equipment_category: EquipmentCategory,
     pub muscle_group: MuscleGroup,
+    #[serde(default)]
     pub other_muscles: Vec<MuscleGroup>,
 }
 
@@ -1289,12 +1326,58 @@ pub struct UpdateBodyMeasurementInput {
     pub right_calf: Option<f64>,
 }
 
+/// The fields given, `null` included, which empties one.
+#[derive(Debug, Clone)]
+pub struct MeasurementChanges(serde_json::Map<String, Value>);
+
+impl<'de> Deserialize<'de> for MeasurementChanges {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let fields = serde_json::Map::deserialize(deserializer)?;
+        serde_json::from_value::<UpdateBodyMeasurementInput>(Value::Object(fields.clone()))
+            .map_err(serde::de::Error::custom)?;
+        Ok(Self(fields))
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn a_measurement_keeps_the_fields_that_do_not_change() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/body_measurements/2026-12-28"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"date": "2026-12-28", "weight_kg": 81.2, "waist": 84.0, "picture": "x"}),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri()).unwrap().with_api_key("k");
+        let changes = json!({"fat_percent": 17, "waist": null});
+        let changes = serde_json::from_value(changes).unwrap();
+        let answer = client
+            .update_body_measurement("2026-12-28", &changes)
+            .await
+            .unwrap();
+        let stored = json!({"date": "2026-12-28", "fat_percent": 17, "weight_kg": 81.2});
+        assert_eq!(answer, stored);
+        let requests = server.received_requests().await.unwrap();
+        let sent: Value = requests.last().unwrap().body_json().unwrap();
+        assert_eq!(sent["weight_kg"], 81.2);
+        assert_eq!(sent["fat_percent"], 17);
+        assert_eq!(sent["waist"], Value::Null);
+        assert!(sent.get("picture").is_none() && sent.get("date").is_none());
+        assert!(serde_json::from_value::<MeasurementChanges>(json!({"weight": 1})).is_err());
+    }
 
     #[tokio::test]
     async fn pictures_are_sent_as_files_with_their_type() {
