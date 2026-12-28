@@ -17,7 +17,7 @@ pub fn status(code: u16) -> String {
         502..=504 => {
             format!("{SERVER} is not available right now (HTTP {code}){AGAIN}")
         }
-        500..=599 => format!("{SERVER} had an internal error (HTTP {code}); try again later"),
+        500..=599 => format!("{SERVER} had an internal error (HTTP {code}){AGAIN}"),
         _ => format!("{SERVER} answered with HTTP {code}"),
     }
 }
@@ -66,7 +66,7 @@ mod tests {
         for (code, word) in [
             (413, "too large"),
             (429, "in a minute"),
-            (500, "later"),
+            (500, "few minutes"),
             (503, "not available"),
             (507, "no space"),
             (418, "418"),

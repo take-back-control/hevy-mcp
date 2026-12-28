@@ -1082,7 +1082,12 @@ mod tests {
             .await;
             envelope["error"]["message"].as_str().unwrap().to_owned()
         };
-        for (status, body, unknown) in [(201, "{", true), (504, "", true), (400, "", false)] {
+        for (status, body, unknown) in [
+            (201, "{", true),
+            (500, "", true),
+            (504, "", true),
+            (400, "", false),
+        ] {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
                 .and(path("/v1/routine_folders"))
