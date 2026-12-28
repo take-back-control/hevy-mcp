@@ -146,7 +146,7 @@ A tool that is switched off is missing from the list and refused when called.
 To check your settings without starting the server:
 
 ```sh
-docker run --rm --env-file .env ghcr.io/take-back-control/hevy-mcp:latest --check-config
+docker run --rm --platform linux/amd64 --env-file .env ghcr.io/take-back-control/hevy-mcp:latest --check-config
 ```
 
 When `HEVY_MCP_ALLOWED_ORIGINS` is unset, the allowed origins are `https://` plus each
@@ -185,7 +185,7 @@ Metrics: Prometheus text at `/metrics` on `HEVY_MCP_METRICS_BIND_ADDR`
 | | |
 |---|---|
 | MCP protocol | 2024-11-05 to 2025-11-25, negotiated via `initialize`, and 2026-07-28 with `server/discover`. |
-| SDK | rmcp 3.9.0 |
+| SDK | rmcp 3 |
 | Rust | 1.93 (MSRV) |
 
 ## Development
