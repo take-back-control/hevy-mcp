@@ -728,13 +728,13 @@ fn decode_picture(base64: &str) -> Result<(&'static str, Vec<u8>), HevyError> {
     Ok((content_type, bytes))
 }
 
-/// Hevy answers a stored measurement with an empty object.
+/// What was sent, when Hevy says no more than that it worked.
 fn answer_or(answer: Value, mut sent: Value) -> Value {
     if let Some(fields) = sent.as_object_mut() {
         fields.retain(|_, value| !value.is_null());
     }
     match answer {
-        Value::Object(fields) if fields.is_empty() => sent,
+        Value::Object(fields) if fields.keys().all(|name| name == "ok") => sent,
         Value::Null => sent,
         answer => answer,
     }
@@ -1004,11 +1004,10 @@ fn template_contains(template: &Value, word: &str) -> bool {
     })
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkoutSetType {
     Warmup,
-    #[default]
     Normal,
     Failure,
     Dropset,
@@ -1019,7 +1018,6 @@ pub enum WorkoutSetType {
 pub struct WorkoutSetInput {
     #[serde(rename = "type")]
     #[schemars(rename = "type")]
-    #[serde(default)]
     pub set_type: WorkoutSetType,
     pub weight_kg: Option<f64>,
     pub reps: Option<u32>,
@@ -1130,7 +1128,6 @@ pub struct RepRangeInput {
 pub struct RoutineSetInput {
     #[serde(rename = "type")]
     #[schemars(rename = "type")]
-    #[serde(default)]
     pub set_type: WorkoutSetType,
     pub weight_kg: Option<f64>,
     pub reps: Option<u32>,

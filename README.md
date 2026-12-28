@@ -37,7 +37,7 @@ for services you run or own.
 | `list_body_measurements` | read | Body measurements. |
 | `get_body_measurement` | read | The body measurement for one `YYYY-MM-DD` date. |
 | `create_body_measurement` | write · additive | Create a body measurement for a date. |
-| `update_body_measurement` | write · destructive | Replace the body measurement for a date. |
+| `update_body_measurement` | write · destructive | Change the body measurement for a date. |
 | `set_body_picture` | write · destructive | Set the progress picture of a body measurement. |
 
 *Access* comes from each tool's MCP annotations (`readOnlyHint`, `destructiveHint`,

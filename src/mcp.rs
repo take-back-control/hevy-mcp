@@ -1494,8 +1494,7 @@ mod tests {
     /// openWorld)` hints. A tool added without a row here fails the test, and
     /// so does a hint left unset (which clients read as the spec default).
     ///
-    /// The `update_*` tools replace the whole record (omitted fields become
-    /// null in Hevy), so they are destructive. Every tool acts on the caller's
+    /// The `update_*` tools overwrite what was there, so they are destructive. Every tool acts on the caller's
     /// own Hevy account with their own key, so none is open-world: the
     /// exercise template reads return Hevy's fixed built-in catalogue plus the
     /// account's custom templates, not other people's content.
