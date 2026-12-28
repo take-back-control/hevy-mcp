@@ -133,7 +133,7 @@ impl HevyMcpService {
                 if maybe_saved {
                     error.message = format!(
                         "{}. Hevy may have saved the change: check with the matching get or list tool before trying again",
-                        error.message
+                        error.message.replace(crate::upstream::AGAIN, "")
                     )
                     .into();
                 }

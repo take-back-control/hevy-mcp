@@ -1092,6 +1092,7 @@ mod tests {
                 .await;
             let message = create_folder(&server.uri()).await;
             assert_eq!(message.contains("may have saved"), unknown, "{message}");
+            assert!(!message.contains("few minutes"), "{message}");
         }
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
