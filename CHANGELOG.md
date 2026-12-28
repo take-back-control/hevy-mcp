@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows
 - Errors say what is wrong with Hevy and what to do: too many requests, not available, no space left, too large, unreachable, no answer in time. Before, most named only a number or the technical cause with the address.
 - `update_body_measurement` keeps the fields left out. Before, adding the body fat of a day erased its weight. `null` empties a field.
 - The answer to a new or changed body measurement shows its values.
+- `get_exercise_history` returns at most the latest 200 workouts and counts the older ones; `end_date` leads to them. Before, five years of training made an answer of 1 MB.
 - `other_muscles` of a new exercise may be left out.
 - The start page and the README name the current menus of Claude.
 - A call that lacks fields inside an object or a list is told all of them at once, each with its place and description. Before, only the first name came back.

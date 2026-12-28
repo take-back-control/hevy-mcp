@@ -1072,7 +1072,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "Get exercise history for one exercise template, grouped by workout. Returns every set ever logged unless start_date is given; the last 3 months are enough for most questions.",
+        description = "Get exercise history for one exercise template, grouped by workout. Returns the latest 200 workouts with it, or those between start_date and end_date; `older_workouts` counts the ones left out. The last 3 months are enough for most questions.",
         annotations(
             title = "Get exercise history",
             read_only_hint = true,

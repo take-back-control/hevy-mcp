@@ -932,6 +932,10 @@ fn nonempty_optional<'a>(
     }
 }
 
+/// Workouts in one answer of an exercise history. Five years of training made
+/// an answer of 1 MB.
+const MAX_HISTORY_WORKOUTS: usize = 200;
+
 /// Puts the sets of an exercise history under their workout. Hevy repeats the
 /// workout on every set, which made up two thirds of a long answer.
 fn by_workout(mut history: Value) -> Value {
@@ -970,7 +974,28 @@ fn by_workout(mut history: Value) -> Value {
             workouts.push(Value::Object(workout));
         }
     }
+    // ISO times sort as text; across time zones a few hours do not matter here.
+    let start = |workout: &Value| {
+        let start = workout.get("workout_start_time").and_then(Value::as_str);
+        start.map(ToOwned::to_owned)
+    };
+    let all = workouts.len();
+    if all > MAX_HISTORY_WORKOUTS {
+        let mut starts: Vec<_> = workouts.iter().map(start).collect();
+        starts.sort_unstable();
+        // Two with the same start stay together, so that none gets lost.
+        let first = &starts[all - MAX_HISTORY_WORKOUTS];
+        workouts.retain(|workout| start(workout) >= *first);
+    }
+    let left_out = all - workouts.len();
     *rows = workouts;
+    if left_out > 0 {
+        history["older_workouts"] = json!(left_out);
+        history["note"] = json!(
+            "Only the latest workouts are here. For the older ones, set end_date to the start of \
+             the earliest one here."
+        );
+    }
     history
 }
 
@@ -1708,6 +1733,23 @@ mod tests {
         );
         let other = json!({"message": "x"});
         assert_eq!(by_workout(other.clone()), other);
+    }
+
+    #[test]
+    fn a_long_history_keeps_the_latest_workouts_and_counts_the_rest() {
+        let rows: Vec<Value> = (0..250)
+            .map(|day| {
+                let start = format!("20{:02}-01-01T10:00:00Z", day / 12);
+                let start = start.replace("-01-01", &format!("-{:02}-01", day % 12 + 1));
+                json!({"workout_id": day.to_string(), "workout_start_time": start, "reps": 5})
+            })
+            .collect();
+        let history = by_workout(json!({ "exercise_history": rows }));
+        let kept = history["exercise_history"].as_array().unwrap();
+        assert_eq!(kept.len(), MAX_HISTORY_WORKOUTS);
+        assert_eq!(kept[0]["workout_id"], "50");
+        assert_eq!(history["older_workouts"], 50);
+        assert!(history["note"].as_str().unwrap().contains("end_date"));
     }
 
     #[test]
