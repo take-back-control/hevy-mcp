@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Errors say what is wrong with Hevy and what to do: too many requests, not available, no space left, too large, unreachable, no answer in time. Before, most named only a number or the technical cause with the address.
 - The start page and the README name the current menus of Claude.
 - A call that lacks fields inside an object or a list is told all of them at once, each with its place and description. Before, only the first name came back.
 

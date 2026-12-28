@@ -15,6 +15,7 @@ mod rate_limit;
 mod start_page;
 mod telemetry;
 mod tool_access;
+mod upstream;
 mod views;
 
 use std::sync::Arc;
@@ -1051,11 +1052,9 @@ mod tests {
             assert_eq!(data["status"], status);
             assert_eq!(data["class"], "upstream");
             assert_eq!(data["upstream_message"].as_str(), expected);
-            let reason = expected.map_or(String::new(), |text| format!(": {text}"));
-            assert_eq!(
-                envelope["error"]["message"],
-                format!("Hevy API returned HTTP {status}{reason}")
-            );
+            let message = envelope["error"]["message"].as_str().unwrap();
+            assert!(message.contains(&format!("HTTP {status}")), "{message}");
+            assert!(message.contains(expected.unwrap_or("Hevy")), "{message}");
             assert!(envelope.get("result").is_none());
         }
         let unreachable = tool_call_envelope(

@@ -61,10 +61,12 @@ pub enum HevyError {
         status: u16,
         message: Option<String>,
     },
-    #[error("Hevy API transport failed")]
+    #[error("{}", crate::upstream::transport(.0))]
     Transport(#[source] reqwest::Error),
     #[error("Hevy API returned invalid JSON")]
     InvalidJson(#[source] serde_json::Error),
+    #[error("Hevy answered with a web page instead of data; it may be in maintenance")]
+    WebPage,
     #[error("Hevy API returned an invalid response: {0}")]
     InvalidResponse(&'static str),
     #[error("could not serialize Hevy request")]
@@ -82,7 +84,9 @@ impl HevyError {
             Self::RateLimited => "hevy_rate_limited",
             Self::Upstream { .. } => "hevy_upstream_error",
             Self::Transport(_) => "hevy_transport_error",
-            Self::InvalidJson(_) | Self::InvalidResponse(_) => "hevy_invalid_response",
+            Self::InvalidJson(_) | Self::InvalidResponse(_) | Self::WebPage => {
+                "hevy_invalid_response"
+            }
             Self::Serialization(_) => "hevy_serialization_error",
         }
     }
@@ -91,7 +95,7 @@ impl HevyError {
     pub fn outcome_unknown(&self) -> bool {
         match self {
             Self::Transport(error) => !error.is_connect(),
-            Self::InvalidJson(_) => true,
+            Self::InvalidJson(_) | Self::WebPage => true,
             Self::Upstream { status, .. } => *status >= 500,
             _ => false,
         }
@@ -646,6 +650,9 @@ impl HevyClient {
                 *message = upstream_message(&bytes, api_key);
             }
             return Err(error);
+        }
+        if crate::upstream::is_web_page(response.headers()) {
+            return Err(HevyError::WebPage);
         }
         let bytes = response.bytes().await.map_err(HevyError::Transport)?;
         if bytes.is_empty() {

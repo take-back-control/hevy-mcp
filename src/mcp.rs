@@ -205,10 +205,10 @@ fn map_hevy_error(error: HevyError) -> ErrorData {
             "Hevy already has this record; use the matching update tool",
         ),
         HevyError::Upstream { status, message } => {
-            let mut text = format!("Hevy API returned HTTP {status}");
-            if let Some(message) = &message {
-                text = format!("{text}: {message}");
-            }
+            let text = message.as_ref().map_or_else(
+                || crate::upstream::status(status),
+                |message| format!("Hevy API returned HTTP {status}: {message}"),
+            );
             let mut error =
                 structured_error(audit::HEVY_UPSTREAM_CODE, "hevy_upstream_error", &text);
             if let Some(data) = error.data.as_mut() {
