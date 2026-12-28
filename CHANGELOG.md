@@ -15,7 +15,7 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - A day that does not exist, such as `2026-02-30`, is refused in every date and time.
-- An exercise that was just made in the Hevy app is found. Before, the search could miss it for up to five minutes.
+- When a search for an exercise finds nothing, the list is read again if it is older than 20 seconds, so an exercise just made in the Hevy app is found. When the search finds others, a new one can still be missing for up to five minutes.
 - `update_routine` says that the routine leaves its folder when `folder_id` is left out.
 - An unknown field in `create_body_measurement` is answered with the valid names.
 
