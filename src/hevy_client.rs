@@ -734,7 +734,13 @@ fn answer_or(answer: Value, mut sent: Value) -> Value {
         fields.retain(|_, value| !value.is_null());
     }
     match answer {
-        Value::Object(fields) if fields.keys().all(|name| name == "ok") => sent,
+        Value::Object(fields)
+            if fields
+                .iter()
+                .all(|(name, value)| name == "ok" && value == true) =>
+        {
+            sent
+        }
         Value::Null => sent,
         answer => answer,
     }
