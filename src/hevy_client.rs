@@ -31,6 +31,9 @@ pub const MAX_TEMPLATE_PAGE_SIZE: u32 = 100;
 pub const PAGINATION_NOTE_KEY: &str = "pagination_note";
 const MAX_TEMPLATE_SEARCH_PAGES: u32 = 1_000;
 const TEMPLATE_CACHE_TTL: Duration = Duration::from_mins(5);
+/// A search without a result reads an older list again: the exercise may have
+/// just been made in the app.
+const TEMPLATE_MISS_AGE: Duration = Duration::from_secs(20);
 const TEMPLATE_CACHE_KEYS: usize = 16;
 const TEMPLATE_CACHE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ERROR_BYTES: usize = 4096;
@@ -290,12 +293,16 @@ impl HevyClient {
             page_size,
             note,
         } = pagination(page, page_size, MAX_TEMPLATE_PAGE_SIZE);
-        let templates = self.search_templates().await?;
+        let found = |template: &&Value| words.iter().all(|word| template_matches(template, word));
+        let mut templates = self.search_templates(TEMPLATE_CACHE_TTL).await?;
+        if !templates.iter().any(|template| found(&template)) {
+            templates = self.search_templates(TEMPLATE_MISS_AGE).await?;
+        }
         // The words as typed come first: `lats` is a muscle, `lat` also begins
         // Lateral Raise.
         let (mut matches, similar): (Vec<Value>, Vec<Value>) = templates
             .iter()
-            .filter(|template| words.iter().all(|word| template_matches(template, word)))
+            .filter(found)
             .cloned()
             .partition(|template| words.iter().all(|word| template_contains(template, word)));
         matches.extend(similar);
@@ -332,7 +339,7 @@ impl HevyClient {
 
     /// Cache complete successful lists only, isolated by the full key digest.
     /// No lock is held over an upstream request and errors are never cached.
-    async fn search_templates(&self) -> Result<Arc<Vec<Value>>, HevyError> {
+    async fn search_templates(&self, max_age: Duration) -> Result<Arc<Vec<Value>>, HevyError> {
         let key = self.template_cache_key()?;
         let generation = {
             let mut cache = self
@@ -342,7 +349,9 @@ impl HevyClient {
             cache
                 .entries
                 .retain(|_, (created, _)| created.elapsed() < TEMPLATE_CACHE_TTL);
-            if let Some((_, templates)) = cache.entries.get(&key) {
+            if let Some((created, templates)) = cache.entries.get(&key)
+                && created.elapsed() < max_age
+            {
                 return Ok(Arc::clone(templates));
             }
             cache.generation
@@ -1784,6 +1793,30 @@ mod tests {
                 .search_exercise_templates("test", None, None)
                 .await
                 .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_exercise_just_made_in_the_app_is_found() {
+        let server = MockServer::start().await;
+        for templates in [json!([]), json!([{"id": "n", "title": "New press"}])] {
+            Mock::given(method("GET"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"page_count": 1, "exercise_templates": templates})),
+                )
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = HevyClient::new(&server.uri()).unwrap().with_api_key("key");
+        for (age, total) in [(0, 0), (0, 0), (30, 1)] {
+            for (created, _) in client.templates.lock().unwrap().entries.values_mut() {
+                *created = created.checked_sub(Duration::from_secs(age)).unwrap();
+            }
+            let result = client.search_exercise_templates("press", None, None).await;
+            assert_eq!(result.unwrap()["total_count"], total);
         }
     }
 
