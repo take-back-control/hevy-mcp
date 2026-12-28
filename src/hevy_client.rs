@@ -209,6 +209,7 @@ impl HevyClient {
     ) -> Result<Value, HevyError> {
         let (mut query, note) = pagination_query(page, page_size, MAX_STANDARD_PAGE_SIZE);
         if let Some(since) = nonempty_optional(since, "since")? {
+            validate_day_of(since, "since")?;
             query.push(("since".to_owned(), since.to_owned()));
         }
         self.get_json("v1/workouts/events", query)
@@ -506,9 +507,11 @@ impl HevyClient {
         validate_id(exercise_template_id, "exercise_template_id")?;
         let mut query = Vec::new();
         if let Some(start_date) = nonempty_optional(start_date, "start_date")? {
+            validate_day_of(start_date, "start_date")?;
             query.push(("start_date".to_owned(), start_date.to_owned()));
         }
         if let Some(end_date) = nonempty_optional(end_date, "end_date")? {
+            validate_day_of(end_date, "end_date")?;
             query.push(("end_date".to_owned(), end_date.to_owned()));
         }
         self.get_json(
@@ -848,6 +851,19 @@ fn validate_date(date: &str) -> Result<(), HevyError> {
     Ok(())
 }
 
+/// Checks the day at the start of an ISO 8601 date or time.
+fn validate_day_of(value: &str, field: &str) -> Result<(), HevyError> {
+    if value
+        .get(..10)
+        .is_some_and(|day| validate_date(day).is_ok())
+    {
+        return Ok(());
+    }
+    Err(HevyError::InvalidInput(format!(
+        "{field} must start with a day that exists, as YYYY-MM-DD"
+    )))
+}
+
 fn nonempty_optional<'a>(
     value: Option<&'a str>,
     field: &str,
@@ -1025,6 +1041,8 @@ impl WorkoutInput {
                 "workout start_time and end_time must not be empty".to_owned(),
             ));
         }
+        validate_day_of(&self.start_time, "start_time")?;
+        validate_day_of(&self.end_time, "end_time")?;
         // Hevy would read a time without an offset as UTC.
         let has_offset = |time: &str| {
             time.trim()
@@ -1091,7 +1109,8 @@ pub struct RoutineExerciseInput {
 #[serde(deny_unknown_fields)]
 pub struct RoutineInput {
     pub title: String,
-    /// Folder id from `list_routine_folders`. Omit for no folder.
+    /// Folder id from `list_routine_folders`. Without it the routine is in no folder; an update
+    /// has to repeat the `folder_id` from `get_routine`, or the routine leaves its folder.
     pub folder_id: Option<u64>,
     /// `get_routine` does not return this. Ask the user before updating a routine: Hevy may
     /// erase the notes when they are left out.
@@ -2036,6 +2055,10 @@ mod tests {
         ] {
             let error = validate_date(date).unwrap_err().to_string();
             assert!(error.contains(date), "{error}");
+        }
+        assert!(validate_day_of("2026-04-30T10:00:00Z", "since").is_ok());
+        for value in ["2026-04-31T10:00:00Z", "garbage", "", "2026-04-3é"] {
+            assert!(validate_day_of(value, "since").is_err(), "{value}");
         }
     }
 

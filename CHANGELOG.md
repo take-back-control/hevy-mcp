@@ -12,7 +12,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- A body measurement for a day that does not exist, such as `2026-02-30`, is refused here.
+- A day that does not exist, such as `2026-02-30`, is refused in every date and time.
+- `update_routine` says that the routine leaves its folder when `folder_id` is left out.
 - An unknown field in `create_body_measurement` is answered with the valid names.
 
 ## [0.8.0] - 2026-12-28
