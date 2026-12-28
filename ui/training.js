@@ -63,7 +63,7 @@ function pickMetric(options) {
   return names.length > 1 && h("div", { class: "seg pick", role: "group", "aria-label": "Show" }, names.map((name) => h("button", { "aria-pressed": String(name === state.metric), "data-key": name, onclick: () => { state.metric = name; draw(name); } }, name)));
 }
 /** A row is a workout with its sets, or a single set from an older server. */
-function history(entries) {
+function history(entries, older) {
   const rows = entries.flatMap(({ sets, ...workout }) => (sets ? sets.map((s) => ({ ...workout, ...s })) : [workout]));
   const sessions = new Map();
   for (const s of rows) { const key = s.workout_id || s.workout_start_time; sessions.has(key) ? sessions.get(key).push(s) : sessions.set(key, [s]); }
@@ -71,7 +71,7 @@ function history(entries) {
   const add = (name, unit, value) => { const points = list.map((l) => [l[0].workout_start_time, Math.max(0, ...l.filter(working).map(value))]).filter(([d, v]) => v > 0 && !isNaN(new Date(d))); if (points.length) options[name] = { unit, points }; };
   add("Heaviest set", "kg", (s) => s.weight_kg || 0); add("Most reps", "reps", (s) => s.reps || 0); add("Longest", "min", (s) => (s.duration_seconds || 0) / 60); add("Farthest", "km", (s) => (s.distance_meters || 0) / 1000);
   const picker = pickMetric(options), chosen = options[state.metric];
-  return [h("header", { class: "top" }, h("div", {}, h("h1", {}, "Exercise history"), h("span", { class: "muted" }, count(list.length, "workout"))), picker || ""), chosen && chart(chosen.points, chosen.unit, state.metric),
+  return [h("header", { class: "top" }, h("div", {}, h("h1", {}, "Exercise history"), h("span", { class: "muted" }, older ? `The latest ${list.length} of ${list.length + older} workouts` : count(list.length, "workout"))), picker || ""), chosen && chart(chosen.points, chosen.unit, state.metric),
     [...list].reverse().slice(0, state.shown).map((l) => h("div", { class: "ex w" }, h("div", { style: { border: "0" } }, h("span", {}, day(l[0].workout_start_time), h("small", {}, l[0].workout_title)), h("span", { class: "sets", style: { "white-space": "pre-line" } }, sets(l))))),
     list.length > state.shown && showMore(() => { state.shown += 25; draw(); })];
 }
@@ -90,7 +90,7 @@ function draw(focus) {
   if (!d) return;
   const list = d.workouts || (d.exercises ? [d] : d.workout ? [d.workout] : null), past = d.exercise_history, body = d.body_measurements;
   let nodes;
-  if (past?.length) nodes = history(past);
+  if (past?.length) nodes = history(past, d.older_workouts);
   else if (body?.length) nodes = measurements(body);
   else if (list?.length) nodes = [list.length > 1 && h("header", { class: "top" }, h("div", {}, h("h1", {}, "Workouts"), h("span", { class: "muted" }, d.page_count > 1 ? `Page ${d.page} of ${d.page_count}` : `${list.length}`))), list.map(workout)];
   else nodes = [h("p", { class: "note" }, "Nothing recorded here yet.")];

@@ -43,6 +43,8 @@ base64 = "0.22"
 rmcp = { version = "3.17", features = ["transport-streamable-http-server"] }
 # Hex-encode token-hash cache keys + audit hashes.
 hex = "0.4"
+# Compare workout times across time zones.
+chrono = { version = "0.4", default-features = false }
 # Parse the configured Hevy base URL.
 url = "2.5"
 

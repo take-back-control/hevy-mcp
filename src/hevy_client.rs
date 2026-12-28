@@ -974,18 +974,17 @@ fn by_workout(mut history: Value) -> Value {
             workouts.push(Value::Object(workout));
         }
     }
-    // ISO times sort as text; across time zones a few hours do not matter here.
     let start = |workout: &Value| {
         let start = workout.get("workout_start_time").and_then(Value::as_str);
-        start.map(ToOwned::to_owned)
+        start.and_then(|start| chrono::DateTime::parse_from_rfc3339(start).ok())
     };
     let all = workouts.len();
     if all > MAX_HISTORY_WORKOUTS {
         let mut starts: Vec<_> = workouts.iter().map(start).collect();
         starts.sort_unstable();
         // Two with the same start stay together, so that none gets lost.
-        let first = &starts[all - MAX_HISTORY_WORKOUTS];
-        workouts.retain(|workout| start(workout) >= *first);
+        let first = starts[all - MAX_HISTORY_WORKOUTS];
+        workouts.retain(|workout| start(workout) >= first);
     }
     let left_out = all - workouts.len();
     *rows = workouts;
@@ -993,7 +992,7 @@ fn by_workout(mut history: Value) -> Value {
         history["older_workouts"] = json!(left_out);
         history["note"] = json!(
             "Only the latest workouts are here. For the older ones, set end_date to the start of \
-             the earliest one here."
+             the earliest one here, which may then come again."
         );
     }
     history
@@ -1750,6 +1749,15 @@ mod tests {
         assert_eq!(kept[0]["workout_id"], "50");
         assert_eq!(history["older_workouts"], 50);
         assert!(history["note"].as_str().unwrap().contains("end_date"));
+
+        // 09:00 in Singapore is before 02:00 in UTC, though the text sorts after it.
+        let mut rows: Vec<Value> = (0..MAX_HISTORY_WORKOUTS)
+            .map(|id| json!({"workout_id": id.to_string(), "workout_start_time": "2026-01-01T02:00:00Z"}))
+            .collect();
+        rows.push(json!({"workout_id": "sg", "workout_start_time": "2026-01-01T09:00:00+08:00"}));
+        let history = by_workout(json!({ "exercise_history": rows }));
+        assert_eq!(history["older_workouts"], 1);
+        assert!(!history["exercise_history"].to_string().contains("sg"));
     }
 
     #[test]
