@@ -1134,6 +1134,14 @@ impl WorkoutInput {
                 "workout start_time and end_time need the user's offset, such as 2026-10-24T18:00:00+08:00".to_owned(),
             ));
         }
+        let moment = |time: &str| chrono::DateTime::parse_from_rfc3339(time.trim()).ok();
+        if let (Some(start), Some(end)) = (moment(&self.start_time), moment(&self.end_time))
+            && end < start
+        {
+            return Err(HevyError::InvalidInput(
+                "end_time is before start_time; check the day of both".to_owned(),
+            ));
+        }
         for exercise in &self.exercises {
             validate_id(&exercise.exercise_template_id, "exercise_template_id")?;
             for set in &exercise.sets {
@@ -2265,7 +2273,7 @@ mod tests {
 
     #[test]
     fn workout_validation_rejects_unofficial_rpe() {
-        let workout = WorkoutInput {
+        let mut workout = WorkoutInput {
             title: "Test".to_owned(),
             description: None,
             start_time: "2026-08-17T10:00:00Z".to_owned(),
@@ -2289,5 +2297,17 @@ mod tests {
         };
 
         assert!(workout.validate().is_err());
+
+        workout.exercises[0].sets[0].rpe = Some(8.5);
+        for (end, fits) in [
+            ("2026-08-17T11:00:00Z", true),
+            // Later, although the clock shows less.
+            ("2026-08-17T05:00:00-06:00", true),
+            ("2026-08-17T11:00:00+08:00", false),
+            ("2026-08-17T00:30:00Z", false),
+        ] {
+            workout.end_time = end.to_owned();
+            assert_eq!(workout.validate().is_ok(), fits, "{end}");
+        }
     }
 }

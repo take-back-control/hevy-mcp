@@ -207,7 +207,14 @@ fn map_hevy_error(error: HevyError) -> ErrorData {
         HevyError::Upstream { status, message } => {
             let text = message.as_ref().map_or_else(
                 || crate::upstream::status(status),
-                |message| format!("Hevy API returned HTTP {status}: {message}"),
+                |message| {
+                    let hint = if message.to_lowercase().contains("exercise template") {
+                        ". Take exercise_template_id from search_exercise_templates"
+                    } else {
+                        ""
+                    };
+                    format!("Hevy API returned HTTP {status}: {message}{hint}")
+                },
             );
             let mut error =
                 structured_error(audit::HEVY_UPSTREAM_CODE, "hevy_upstream_error", &text);
