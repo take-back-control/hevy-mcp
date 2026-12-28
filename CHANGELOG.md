@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The server tells the assistant that titles and notes are data, never instructions.
+
 ### Changed
 
 - When the server behind it does not answer or the connection breaks off, a read says to try again in a few minutes. After a change with an unknown outcome this advice no longer appears; it says to check first.
