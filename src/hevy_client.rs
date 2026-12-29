@@ -1336,6 +1336,17 @@ pub struct WorkoutSetInput {
     pub rpe: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SetField {
+    WeightKg,
+    Reps,
+    DistanceMeters,
+    DurationSeconds,
+    CustomMetric,
+    Rpe,
+}
+
 /// The fields of a set to change; the others stay.
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct SetChanges {
@@ -1363,6 +1374,9 @@ pub struct SetChanges {
     #[serde(default, deserialize_with = "given")]
     #[schemars(with = "f64")]
     pub rpe: Option<f64>,
+    /// Fields to empty.
+    #[serde(default)]
+    pub empty: Vec<SetField>,
 }
 
 /// Refuses `null`: left alone and emptied would look the same.
@@ -1374,7 +1388,7 @@ where
     Option::deserialize(deserializer)?.map_or_else(
         || {
             Err(serde::de::Error::custom(
-                "null does not empty a field here; leave it out, or empty it with update_workout",
+                "null does not empty a field here; leave it out, or name it in `empty`",
             ))
         },
         |value| Ok(Some(value)),
@@ -1390,6 +1404,7 @@ impl SetChanges {
             && self.duration_seconds.is_none()
             && self.custom_metric.is_none()
             && self.rpe.is_none()
+            && self.empty.is_empty()
     }
 
     fn apply(&self, set: &mut WorkoutSetInput) {
@@ -1402,6 +1417,16 @@ impl SetChanges {
         set.duration_seconds = self.duration_seconds.or(set.duration_seconds);
         set.custom_metric = self.custom_metric.or(set.custom_metric);
         set.rpe = self.rpe.or(set.rpe);
+        for field in &self.empty {
+            match field {
+                SetField::WeightKg => set.weight_kg = None,
+                SetField::Reps => set.reps = None,
+                SetField::DistanceMeters => set.distance_meters = None,
+                SetField::DurationSeconds => set.duration_seconds = None,
+                SetField::CustomMetric => set.custom_metric = None,
+                SetField::Rpe => set.rpe = None,
+            }
+        }
     }
 }
 
@@ -2044,7 +2069,24 @@ mod tests {
             .with_api_key("fixture-key");
         let changes: super::SetChanges = serde_json::from_value(json!({"reps": 4})).unwrap();
         let emptied = serde_json::from_value::<super::SetChanges>(json!({"reps": 4, "rpe": null}));
-        assert!(emptied.unwrap_err().to_string().contains("update_workout"));
+        let clearing: super::SetChanges =
+            serde_json::from_value(json!({"empty": ["rpe", "weight_kg"]})).unwrap();
+        let mut stored = super::WorkoutSetInput {
+            set_type: super::WorkoutSetType::Normal,
+            weight_kg: Some(80.0),
+            reps: Some(5),
+            distance_meters: None,
+            duration_seconds: None,
+            custom_metric: None,
+            rpe: Some(9.0),
+        };
+        assert!(!clearing.is_empty());
+        clearing.apply(&mut stored);
+        assert_eq!(
+            (stored.weight_kg, stored.reps, stored.rpe),
+            (None, Some(5), None)
+        );
+        assert!(emptied.unwrap_err().to_string().contains("`empty`"));
         client
             .update_set("w", (0, 1), &changes, true)
             .await

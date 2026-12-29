@@ -685,7 +685,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "Correct one set of a workout. The fields you leave out and everything else stay; to empty a field or to add a set, use update_workout.",
+        description = "Correct one set of a workout. The fields you leave out and everything else stay; to add a set, use update_workout.",
         annotations(
             title = "Update set",
             read_only_hint = false,
