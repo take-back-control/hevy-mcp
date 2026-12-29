@@ -1137,7 +1137,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "Get one body measurement by YYYY-MM-DD date.",
+        description = "Get one body measurement by YYYY-MM-DD date. Values that were not measured are left out.",
         annotations(
             title = "Get body measurement",
             read_only_hint = true,

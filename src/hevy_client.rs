@@ -192,6 +192,7 @@ impl HevyClient {
         workout.validate()?;
         self.post_json("v1/workouts", &json!({ "workout": workout }))
             .await
+            .map(|answer| with_privacy(single(answer, "workout"), workout.is_private))
     }
 
     pub async fn update_workout(
@@ -206,6 +207,7 @@ impl HevyClient {
             &json!({ "workout": workout }),
         )
         .await
+        .map(|answer| with_privacy(answer, workout.is_private))
     }
 
     pub async fn count_workouts(&self) -> Result<Value, HevyError> {
@@ -249,6 +251,7 @@ impl HevyClient {
         routine.validate()?;
         self.post_json("v1/routines", &json!({ "routine": routine }))
             .await
+            .map(|answer| single(answer, "routine"))
     }
 
     pub async fn update_routine(
@@ -263,6 +266,7 @@ impl HevyClient {
             &json!({ "routine": routine }),
         )
         .await
+        .map(|answer| single(answer, "routine"))
     }
 
     pub async fn list_exercise_templates(
@@ -554,6 +558,7 @@ impl HevyClient {
         validate_date(date)?;
         self.get_json(&format!("v1/body_measurements/{date}"), Vec::new())
             .await
+            .map(without_nulls)
             .map_err(|error| match error {
                 HevyError::NotFound => HevyError::InvalidInput(format!(
                     "there is no body measurement for {date}; list_body_measurements shows the dates that have one"
@@ -732,11 +737,38 @@ fn decode_picture(base64: &str) -> Result<(&'static str, Vec<u8>), HevyError> {
     Ok((content_type, bytes))
 }
 
-/// What was sent, when Hevy says no more than that it worked.
-fn answer_or(answer: Value, mut sent: Value) -> Value {
-    if let Some(fields) = sent.as_object_mut() {
+fn without_nulls(mut value: Value) -> Value {
+    if let Some(fields) = value.as_object_mut() {
         fields.retain(|_, value| !value.is_null());
     }
+    value
+}
+
+/// Hevy puts the one workout or routine that it created into a list.
+fn single(mut answer: Value, key: &str) -> Value {
+    if let Some(entry) = answer.get_mut(key)
+        && let Some([_]) = entry.as_array().map(Vec::as_slice)
+    {
+        *entry = entry[0].take();
+    }
+    answer
+}
+
+/// Hevy never says whether a workout is private, so the answer repeats what was saved.
+fn with_privacy(mut answer: Value, is_private: bool) -> Value {
+    let workout = match answer.get("workout") {
+        Some(_) => &mut answer["workout"],
+        None => &mut answer,
+    };
+    if let Some(fields) = workout.as_object_mut() {
+        fields.insert("is_private".to_owned(), json!(is_private));
+    }
+    answer
+}
+
+/// What was sent, when Hevy says no more than that it worked.
+fn answer_or(answer: Value, sent: Value) -> Value {
+    let sent = without_nulls(sent);
     match answer {
         Value::Object(fields)
             if fields
@@ -963,6 +995,10 @@ fn by_workout(mut history: Value) -> Value {
         }
         set.remove("workout_end_time");
         set.remove("exercise_template_id");
+        // Every other tool calls it `type`.
+        if let Some(kind) = set.remove("set_type") {
+            set.insert("type".to_owned(), kind);
+        }
         let known = workouts.iter_mut().rev().find(|known| {
             WORKOUT
                 .iter()
@@ -1058,6 +1094,7 @@ pub struct WorkoutSetInput {
     /// Whole meters: round a fractional value from a record you read.
     pub distance_meters: Option<u32>,
     pub duration_seconds: Option<u32>,
+    /// Steps or floors of a stair machine.
     pub custom_metric: Option<f64>,
     /// Null or one of 6, 7, 7.5, 8, 8.5, 9, 9.5, 10.
     pub rpe: Option<f64>,
@@ -1096,6 +1133,8 @@ pub struct WorkoutExerciseInput {
     /// The notes of this exercise, in order. Hevy then ignores `notes`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned_notes: Option<Vec<ExerciseNoteInput>>,
+    /// The `type` of the exercise template names the fields a set needs: `weight_reps` weight and
+    /// reps, `reps_only` reps, `duration` the seconds, `distance_duration` distance and seconds.
     pub sets: Vec<WorkoutSetInput>,
 }
 
@@ -1177,6 +1216,7 @@ pub struct RoutineSetInput {
     /// Whole meters: round a fractional value from a record you read.
     pub distance_meters: Option<u32>,
     pub duration_seconds: Option<u32>,
+    /// Steps or floors of a stair machine.
     pub custom_metric: Option<f64>,
     pub rep_range: Option<RepRangeInput>,
 }
@@ -1195,6 +1235,8 @@ pub struct RoutineExerciseInput {
     /// The notes of this exercise, in order. Hevy then ignores `notes`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned_notes: Option<Vec<ExerciseNoteInput>>,
+    /// The `type` of the exercise template names the fields a set needs: `weight_reps` weight and
+    /// reps, `reps_only` reps, `duration` the seconds, `distance_duration` distance and seconds.
     pub sets: Vec<RoutineSetInput>,
 }
 
@@ -1720,6 +1762,30 @@ mod tests {
     }
 
     #[test]
+    fn a_new_workout_comes_as_one_object_that_says_if_it_is_private() {
+        let made = json!({"workout": [{"id": "a"}]});
+        assert_eq!(
+            with_privacy(single(made, "workout"), true),
+            json!({"workout": {"id": "a", "is_private": true}})
+        );
+        assert_eq!(
+            with_privacy(json!({"id": "a"}), false),
+            json!({"id": "a", "is_private": false})
+        );
+        for other in [
+            json!({"ok": true}),
+            json!({"routine": {"id": "r"}}),
+            json!({"routine": []}),
+        ] {
+            assert_eq!(single(other.clone(), "routine"), other);
+        }
+        assert_eq!(
+            without_nulls(json!({"date": "2026-12-29", "weight_kg": 71.4, "waist": null})),
+            json!({"date": "2026-12-29", "weight_kg": 71.4})
+        );
+    }
+
+    #[test]
     fn a_history_names_each_workout_once() {
         let row = |id: &str, reps: u32| {
             json!({
@@ -1739,8 +1805,8 @@ mod tests {
         assert_eq!(
             grouped,
             json!({"exercise_history": [
-                workout("a", json!([{"reps": 8, "set_type": "normal"}, {"reps": 6, "set_type": "normal"}])),
-                workout("b", json!([{"reps": 5, "set_type": "normal"}])),
+                workout("a", json!([{"reps": 8, "type": "normal"}, {"reps": 6, "type": "normal"}])),
+                workout("b", json!([{"reps": 5, "type": "normal"}])),
             ]})
         );
         let other = json!({"message": "x"});
