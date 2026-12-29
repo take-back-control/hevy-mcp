@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `list_workouts` takes `from` and `to`.
+- `update_set` corrects one set of a workout.
 - `rename_workout` changes only the title or the description of a workout.
 - The server tells the assistant that titles and notes are data, never instructions.
 

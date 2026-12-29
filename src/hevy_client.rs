@@ -182,6 +182,59 @@ impl HevyClient {
             .map(|value| with_pagination_note(value, note))
     }
 
+    /// The workouts that started from `from` up to `to`, newest first as Hevy lists them.
+    pub async fn workouts_between(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+    ) -> Result<Value, HevyError> {
+        const PAGES: u32 = 40;
+        const MOST: usize = 50;
+        let from = moment(from, "from")?;
+        let to = moment(to, "to")?;
+        if from.zip(to).is_some_and(|(from, to)| to <= from) {
+            return Err(HevyError::InvalidInput("to must be after from".to_owned()));
+        }
+        let mut found = Vec::new();
+        for page in 1..=PAGES {
+            let query = vec![
+                ("page".to_owned(), page.to_string()),
+                ("pageSize".to_owned(), MAX_STANDARD_PAGE_SIZE.to_string()),
+            ];
+            let mut answer = self.get_json("v1/workouts", query).await?;
+            let last = answer["page_count"].as_u64().unwrap_or(0) <= u64::from(page);
+            let Value::Array(workouts) = answer["workouts"].take() else {
+                return Err(HevyError::InvalidResponse("list without workouts"));
+            };
+            let mut older = !workouts.is_empty();
+            for workout in workouts {
+                let start = workout["start_time"].as_str().and_then(timestamp);
+                older &= start.is_some_and(|start| from.is_some_and(|from| start < from));
+                // One without a readable time is shown rather than dropped.
+                if start.is_none_or(|start| {
+                    from.is_none_or(|from| start >= from) && to.is_none_or(|to| start < to)
+                }) {
+                    found.push(workout);
+                }
+            }
+            if found.len() > MOST {
+                found.truncate(MOST);
+                let note = format!(
+                    "Only the newest {MOST}; set `to` to the start of the last one for more."
+                );
+                return Ok(json!({ "workouts": found, PAGINATION_NOTE_KEY: note }));
+            }
+            if older || last {
+                return Ok(json!({ "workouts": found }));
+            }
+        }
+        let note = format!(
+            "Only the newest {} workouts were read; older ones are missing.",
+            PAGES * MAX_STANDARD_PAGE_SIZE
+        );
+        Ok(json!({ "workouts": found, PAGINATION_NOTE_KEY: note }))
+    }
+
     pub async fn get_workout(&self, workout_id: &str) -> Result<Value, HevyError> {
         validate_id(workout_id, "workout_id")?;
         self.get_json(&format!("v1/workouts/{workout_id}"), Vec::new())
@@ -224,11 +277,7 @@ impl HevyClient {
                 "give a title or a description".to_owned(),
             ));
         }
-        let stored = self
-            .get_workout(workout_id)
-            .await
-            .map_err(|error| HevyError::BeforeChange(Box::new(error)))?;
-        let mut workout = as_input(&stored)?;
+        let mut workout = self.stored_workout(workout_id).await?;
         if let Some(title) = title {
             title.clone_into(&mut workout.title);
         }
@@ -237,6 +286,41 @@ impl HevyClient {
         }
         workout.is_private = is_private;
         self.update_workout(workout_id, &workout).await
+    }
+
+    /// Changes the named fields of one set and sends the rest back as it was.
+    pub async fn update_set(
+        &self,
+        workout_id: &str,
+        (exercise, set): (usize, usize),
+        changes: &SetChanges,
+        is_private: bool,
+    ) -> Result<Value, HevyError> {
+        if changes.is_empty() {
+            return Err(HevyError::InvalidInput(
+                "name at least one field to change".to_owned(),
+            ));
+        }
+        let mut workout = self.stored_workout(workout_id).await?;
+        let sets = workout
+            .exercises
+            .get_mut(exercise)
+            .and_then(|exercise| exercise.sets.get_mut(set));
+        let Some(stored) = sets else {
+            return Err(HevyError::InvalidInput(format!(
+                "there is no set {set} in exercise {exercise}; take both `index` values from get_workout, they start at 0"
+            )));
+        };
+        changes.apply(stored);
+        workout.is_private = is_private;
+        self.update_workout(workout_id, &workout).await
+    }
+
+    async fn stored_workout(&self, workout_id: &str) -> Result<WorkoutInput, HevyError> {
+        self.get_workout(workout_id)
+            .await
+            .map_err(|error| HevyError::BeforeChange(Box::new(error)))
+            .and_then(|stored| as_input(&stored))
     }
 
     pub async fn count_workouts(&self) -> Result<Value, HevyError> {
@@ -1033,6 +1117,21 @@ fn validate_day_of(value: &str, field: &str) -> Result<(), HevyError> {
     )))
 }
 
+fn timestamp(text: &str) -> Option<jiff::Timestamp> {
+    text.trim().parse().ok()
+}
+
+fn moment(text: Option<&str>, field: &str) -> Result<Option<jiff::Timestamp>, HevyError> {
+    text.map(|text| {
+        timestamp(text).ok_or_else(|| {
+            HevyError::InvalidInput(format!(
+                "{field} needs a day, a time and the user's offset, such as 2026-12-01T00:00:00+08:00"
+            ))
+        })
+    })
+    .transpose()
+}
+
 fn nonempty_optional<'a>(
     value: Option<&'a str>,
     field: &str,
@@ -1175,6 +1274,47 @@ pub struct WorkoutSetInput {
     pub custom_metric: Option<f64>,
     /// Null or one of 6, 7, 7.5, 8, 8.5, 9, 9.5, 10.
     pub rpe: Option<f64>,
+}
+
+/// The fields of a set to change; the others stay.
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+pub struct SetChanges {
+    #[serde(rename = "type")]
+    #[schemars(rename = "type")]
+    pub set_type: Option<WorkoutSetType>,
+    pub weight_kg: Option<f64>,
+    pub reps: Option<u32>,
+    /// Whole meters.
+    pub distance_meters: Option<u32>,
+    pub duration_seconds: Option<u32>,
+    /// Steps or floors of a stair machine.
+    pub custom_metric: Option<f64>,
+    /// One of 6, 7, 7.5, 8, 8.5, 9, 9.5, 10.
+    pub rpe: Option<f64>,
+}
+
+impl SetChanges {
+    const fn is_empty(&self) -> bool {
+        self.set_type.is_none()
+            && self.weight_kg.is_none()
+            && self.reps.is_none()
+            && self.distance_meters.is_none()
+            && self.duration_seconds.is_none()
+            && self.custom_metric.is_none()
+            && self.rpe.is_none()
+    }
+
+    fn apply(&self, set: &mut WorkoutSetInput) {
+        if let Some(set_type) = &self.set_type {
+            set.set_type = set_type.clone();
+        }
+        set.weight_kg = self.weight_kg.or(set.weight_kg);
+        set.reps = self.reps.or(set.reps);
+        set.distance_meters = self.distance_meters.or(set.distance_meters);
+        set.duration_seconds = self.duration_seconds.or(set.duration_seconds);
+        set.custom_metric = self.custom_metric.or(set.custom_metric);
+        set.rpe = self.rpe.or(set.rpe);
+    }
 }
 
 impl WorkoutSetInput {
@@ -1694,6 +1834,114 @@ mod tests {
             .update_routine("fixture-routine", &routine)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn workouts_between_two_moments_stop_at_the_first_older_page() {
+        let server = MockServer::start().await;
+        let workout = |id: &str, start: &str| json!({"id": id, "start_time": start});
+        for (page, workouts) in [
+            (
+                "1",
+                vec![
+                    workout("d", "2026-12-20T10:00:00+00:00"),
+                    workout("c", "2026-12-12T15:59:59+00:00"),
+                ],
+            ),
+            (
+                "2",
+                vec![
+                    workout("b", "2026-11-30T16:00:00+00:00"),
+                    workout("a", "2026-11-30T15:59:59+00:00"),
+                ],
+            ),
+            ("3", vec![workout("z", "2026-10-01T10:00:00+00:00")]),
+        ] {
+            Mock::given(method("GET"))
+                .and(path("/v1/workouts"))
+                .and(query_param("page", page))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(
+                        json!({"page": page, "page_count": 9, "workouts": workouts}),
+                    ),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = HevyClient::new(&server.uri())
+            .unwrap()
+            .with_api_key("fixture-key");
+        let between = client
+            .workouts_between(
+                Some("2026-12-01T00:00:00+08:00"),
+                Some("2026-12-13T00:00:00+08:00"),
+            )
+            .await
+            .unwrap();
+        let ids: Vec<_> = between["workouts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| &w["id"])
+            .collect();
+        assert_eq!(ids, ["c", "b"]);
+        for (from, to) in [
+            ("2026-12-01", None),
+            ("2026-12-02T00:00:00Z", Some("2026-12-01T00:00:00Z")),
+        ] {
+            assert!(client.workouts_between(Some(from), to).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn one_set_changes_and_the_others_stay() {
+        let server = MockServer::start().await;
+        let set = |reps: u32| json!({"type": "normal", "weight_kg": 80.0, "reps": reps});
+        Mock::given(method("GET"))
+            .and(path("/v1/workouts/w"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "w", "title": "Push", "description": null,
+                "start_time": "2026-12-10T10:00:00Z", "end_time": "2026-12-10T11:00:00Z",
+                "exercises": [{"exercise_template_id": "A", "sets": [set(5), set(5)]}],
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"workout": []})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri())
+            .unwrap()
+            .with_api_key("fixture-key");
+        let changes = super::SetChanges {
+            reps: Some(4),
+            ..Default::default()
+        };
+        client
+            .update_set("w", (0, 1), &changes, true)
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
+        let sets = &body["workout"]["exercises"][0]["sets"];
+        assert_eq!(
+            (&sets[0]["reps"], &sets[1]["reps"], &sets[1]["weight_kg"]),
+            (&json!(5), &json!(4), &json!(80.0))
+        );
+        assert!(
+            client
+                .update_set("w", (0, 2), &changes, true)
+                .await
+                .is_err()
+        );
+        assert!(
+            client
+                .update_set("w", (0, 1), &super::SetChanges::default(), true)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

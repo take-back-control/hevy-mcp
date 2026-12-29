@@ -16,6 +16,7 @@ for services you run or own.
 | `create_workout` | write · additive | Create a workout. |
 | `update_workout` | write · destructive | Replace a workout by id. |
 | `rename_workout` | write · destructive | Change only the title or description of a workout. |
+| `update_set` | write · destructive | Correct one set of a workout. |
 | `add_workout_picture` | write · additive | Add a picture to a workout, up to 3 per workout. |
 | `count_workouts` | read | Number of workouts on the account. |
 | `list_workout_events` | read | Workout update and delete events, optionally since an ISO 8601 instant. |

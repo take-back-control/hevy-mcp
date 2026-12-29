@@ -23,7 +23,7 @@ use crate::auth::AccessToken;
 use crate::hevy_client::{
     BodyMeasurementInput, CreateExerciseTemplateBody, CreateRoutineFolderBody, DEFAULT_PAGE_SIZE,
     HevyClient, HevyError, MAX_STANDARD_PAGE_SIZE, MAX_TEMPLATE_PAGE_SIZE, MeasurementChanges,
-    RoutineInput, UpdateBodyMeasurementInput, WorkoutInput,
+    RoutineInput, SetChanges, UpdateBodyMeasurementInput, WorkoutInput,
 };
 use crate::missing::{short_errors, wrong_arguments};
 use crate::rate_limit::{Category, Limiter};
@@ -293,6 +293,19 @@ struct PaginationParams {
     page_size: Option<u32>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct ListWorkoutsParams {
+    #[serde(flatten)]
+    paging: PaginationParams,
+    /// Only workouts that started at or after this moment, with the user's offset, such as
+    /// 2026-12-01T00:00:00+08:00. With `from` or `to` all matches come at once; leave out `page`.
+    #[serde(default)]
+    from: Option<String>,
+    /// Only workouts that started before this moment. For "until 12 December": 2026-12-13T00:00:00+08:00.
+    #[serde(default)]
+    to: Option<String>,
+}
+
 /// Paging for exercise templates, whose Hevy endpoint allows 100 a page.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct TemplatePaginationParams {
@@ -336,6 +349,21 @@ struct RenameWorkoutParams {
     /// The new description; "" empties it. Left out, it stays.
     #[serde(default)]
     description: Option<String>,
+    /// True hides the workout from followers. Hevy does not show the present setting and every
+    /// change sets it, so ask the user first, unless you know it from this conversation.
+    is_private: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct UpdateSetParams {
+    /// Workout id from `list_workouts`.
+    workout_id: String,
+    /// `index` of the exercise in the workout, starting at 0.
+    exercise_index: usize,
+    /// `index` of the set in the exercise, starting at 0.
+    set_index: usize,
+    #[serde(flatten)]
+    changes: SetChanges,
     /// True hides the workout from followers. Hevy does not show the present setting and every
     /// change sets it, so ask the user first, unless you know it from this conversation.
     is_private: bool,
@@ -520,7 +548,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "List Hevy workouts, newest first, up to 10 per page; use `page` for more.",
+        description = "List Hevy workouts, newest first, up to 10 per page; use `page` for more, or `from` and `to` for a time span.",
         annotations(
             title = "List workouts",
             read_only_hint = true,
@@ -532,16 +560,18 @@ impl HevyMcpService {
     async fn list_workouts(
         &self,
         context: RequestContext<RoleServer>,
-        Parameters(params): Parameters<PaginationParams>,
+        Parameters(params): Parameters<ListWorkoutsParams>,
     ) -> Result<rmcp::model::CallToolResult, ErrorData> {
         let hevy = self.hevy_from_context(&context)?;
-        self.run_hevy_call(
-            &context,
-            "list_workouts",
-            None,
-            Category::Read,
-            hevy.list_workouts(params.page, params.page_size),
-        )
+        self.run_hevy_call(&context, "list_workouts", None, Category::Read, async {
+            if params.from.is_some() || params.to.is_some() {
+                return hevy
+                    .workouts_between(params.from.as_deref(), params.to.as_deref())
+                    .await;
+            }
+            hevy.list_workouts(params.paging.page, params.paging.page_size)
+                .await
+        })
         .await
     }
 
@@ -648,6 +678,37 @@ impl HevyMcpService {
                 &params.workout_id,
                 params.title.as_deref(),
                 params.description.as_deref(),
+                params.is_private,
+            ),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Correct one set of a workout. The fields you leave out and everything else stay; to empty a field or to add a set, use update_workout.",
+        annotations(
+            title = "Update set",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn update_set(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(params): Parameters<UpdateSetParams>,
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let hevy = self.hevy_from_context(&context)?;
+        self.run_hevy_call(
+            &context,
+            "update_set",
+            Some(&params.workout_id),
+            Category::Write,
+            hevy.update_set(
+                &params.workout_id,
+                (params.exercise_index, params.set_index),
+                &params.changes,
                 params.is_private,
             ),
         )
@@ -1567,6 +1628,7 @@ mod tests {
             ("create_workout", CREATE),
             ("update_workout", REPLACE),
             ("rename_workout", REPLACE),
+            ("update_set", REPLACE),
             ("add_workout_picture", CREATE),
             ("count_workouts", READ),
             ("list_workout_events", READ),
