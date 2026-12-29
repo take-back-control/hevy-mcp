@@ -980,7 +980,7 @@ fn by_workout(mut history: Value) -> Value {
     }
     let start = |workout: &Value| {
         let start = workout.get("workout_start_time").and_then(Value::as_str);
-        start.and_then(|start| chrono::DateTime::parse_from_rfc3339(start).ok())
+        start.and_then(|start| start.parse::<jiff::Timestamp>().ok())
     };
     let all = workouts.len();
     if all > MAX_HISTORY_WORKOUTS {
@@ -1138,7 +1138,7 @@ impl WorkoutInput {
                 "workout start_time and end_time need the user's offset, such as 2026-10-24T18:00:00+08:00".to_owned(),
             ));
         }
-        let moment = |time: &str| chrono::DateTime::parse_from_rfc3339(time.trim()).ok();
+        let moment = |time: &str| time.trim().parse::<jiff::Timestamp>().ok();
         if let (Some(start), Some(end)) = (moment(&self.start_time), moment(&self.end_time))
             && end < start
         {
