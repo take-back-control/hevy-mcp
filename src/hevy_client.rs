@@ -1182,6 +1182,28 @@ fn nonempty_optional<'a>(
 /// an answer of 1 MB.
 const MAX_HISTORY_WORKOUTS: usize = 200;
 
+/// The working set with the most weight, of two the one with more repetitions,
+/// then the earlier one.
+fn heaviest_set(rows: &[Value]) -> Option<Value> {
+    let number = |row: &Value, key: &str| row[key].as_f64().unwrap_or(0.0);
+    let start = |row: &Value| row["workout_start_time"].as_str().and_then(timestamp);
+    let row = rows
+        .iter()
+        .filter(|row| number(row, "weight_kg") > 0.0 && row["set_type"] != "warmup")
+        .max_by(|a, b| {
+            number(a, "weight_kg")
+                .total_cmp(&number(b, "weight_kg"))
+                .then(number(a, "reps").total_cmp(&number(b, "reps")))
+                .then(start(b).cmp(&start(a)))
+        })?;
+    Some(json!({
+        "weight_kg": row["weight_kg"],
+        "reps": row["reps"],
+        "workout_id": row["workout_id"],
+        "workout_start_time": row["workout_start_time"],
+    }))
+}
+
 /// Puts the sets of an exercise history under their workout. Hevy repeats the
 /// workout on every set, which made up two thirds of a long answer.
 fn by_workout(mut history: Value) -> Value {
@@ -1193,6 +1215,7 @@ fn by_workout(mut history: Value) -> Value {
         return history;
     };
     let mut workouts: Vec<Value> = Vec::new();
+    let heaviest = heaviest_set(rows);
     for mut row in std::mem::take(rows) {
         let Some(set) = row.as_object_mut() else {
             continue;
@@ -1238,6 +1261,9 @@ fn by_workout(mut history: Value) -> Value {
     }
     let left_out = all - workouts.len();
     *rows = workouts;
+    if let Some(heaviest) = heaviest {
+        history["heaviest_set"] = heaviest;
+    }
     if left_out > 0 {
         history["older_workouts"] = json!(left_out);
         history["note"] = json!(
@@ -2290,6 +2316,27 @@ mod tests {
         );
         let other = json!({"message": "x"});
         assert_eq!(by_workout(other.clone()), other);
+    }
+
+    #[test]
+    fn a_history_names_the_heaviest_working_set() {
+        let row = |id: &str, kind: &str, weight: Value, reps: u32| {
+            json!({"workout_id": id, "workout_start_time": format!("2026-12-0{id}T10:00:00Z"),
+                "set_type": kind, "weight_kg": weight, "reps": reps})
+        };
+        let history = by_workout(json!({"exercise_history": [
+            row("4", "warmup", json!(120), 1),
+            row("3", "normal", json!(100), 5),
+            row("2", "normal", json!(100), 5),
+            row("1", "normal", json!(100.0), 3),
+        ]}));
+        assert_eq!(
+            history["heaviest_set"],
+            json!({"weight_kg": 100, "reps": 5, "workout_id": "2",
+                "workout_start_time": "2026-12-02T10:00:00Z"})
+        );
+        let light = by_workout(json!({"exercise_history": [row("1", "normal", Value::Null, 9)]}));
+        assert!(light.get("heaviest_set").is_none());
     }
 
     #[test]
