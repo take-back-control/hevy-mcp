@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The descriptions say to ask whether a new workout is private, and what happens when a day already has a body measurement.
 - When the server behind it does not answer or the connection breaks off, a read says to try again in a few minutes. After a change with an unknown outcome this advice no longer appears; it says to check first.
 - An error about a field inside an argument reads "The tool did not run: …" and names each valid field once.
 - Errors say what is wrong with Hevy and what to do: too many requests, not available, no space left, too large, unreachable, no answer in time. Before, most named only a number or the technical cause with the address.

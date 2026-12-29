@@ -1108,7 +1108,8 @@ pub struct WorkoutInput {
     pub start_time: String,
     /// ISO 8601 with offset, e.g. 2026-10-24T19:00:00+08:00.
     pub end_time: String,
-    /// When updating, ask the user if `get_workout` did not return it.
+    /// True hides it from followers. Ask the user unless they said it or `get_workout` returned
+    /// it.
     pub is_private: bool,
     pub exercises: Vec<WorkoutExerciseInput>,
 }
@@ -1204,7 +1205,7 @@ pub struct RoutineInput {
     /// Folder id from `list_routine_folders`. Without it the routine is in no folder; an update
     /// has to repeat the `folder_id` from `get_routine`, or the routine leaves its folder.
     pub folder_id: Option<u64>,
-    /// `get_routine` does not return this. Ask the user before updating a routine: Hevy may
+    /// Only for an update: `get_routine` does not return this, so ask the user first; Hevy may
     /// erase the notes when they are left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,

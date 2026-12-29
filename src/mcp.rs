@@ -362,7 +362,8 @@ struct UpdateRoutineParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SearchTemplatesParams {
-    /// Words to find in the title, muscle groups, or equipment. All must match, in any order.
+    /// Words to find in the title, muscle groups, or equipment (such as `dumbbell`, `machine`,
+    /// `none`). All must match, in any order.
     query: String,
     /// Page number, starting at 1. Defaults to 1.
     #[serde(default)]
@@ -1162,7 +1163,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "Create a body measurement for a YYYY-MM-DD date.",
+        description = "Create a body measurement for a YYYY-MM-DD date. Refused if the date has one: use update_body_measurement.",
         annotations(
             title = "Create body measurement",
             read_only_hint = false,
