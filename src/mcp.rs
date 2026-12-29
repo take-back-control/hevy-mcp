@@ -298,7 +298,7 @@ struct ListWorkoutsParams {
     #[serde(flatten)]
     paging: PaginationParams,
     /// Only workouts that started at or after this moment, with the user's offset, such as
-    /// 2026-12-01T00:00:00+08:00. With `from` or `to` all matches come at once; leave out `page`.
+    /// 2026-12-01T00:00:00+08:00. With `from` or `to` up to 50 matches come at once; leave out `page`.
     #[serde(default)]
     from: Option<String>,
     /// Only workouts that started before this moment. For "until 12 December": 2026-12-13T00:00:00+08:00.
