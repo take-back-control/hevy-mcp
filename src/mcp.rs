@@ -327,6 +327,21 @@ struct UpdateWorkoutParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct RenameWorkoutParams {
+    /// Workout id from `list_workouts`.
+    workout_id: String,
+    /// The new title. Left out, it stays.
+    #[serde(default)]
+    title: Option<String>,
+    /// The new description; "" empties it. Left out, it stays.
+    #[serde(default)]
+    description: Option<String>,
+    /// True hides the workout from followers. Hevy does not show the present setting and every
+    /// change sets it, so ask the user first.
+    is_private: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct WorkoutEventsParams {
     /// Only changes after this moment, such as 2026-12-01T00:00:00Z. Omit for all.
     #[serde(default)]
@@ -604,6 +619,37 @@ impl HevyMcpService {
             Some(&params.workout_id),
             Category::Write,
             hevy.update_workout(&params.workout_id, &params.workout),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Change only the title or the description of a workout. Exercises, sets and times stay; Hevy keeps distances in whole meters.",
+        annotations(
+            title = "Rename workout",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn rename_workout(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(params): Parameters<RenameWorkoutParams>,
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let hevy = self.hevy_from_context(&context)?;
+        self.run_hevy_call(
+            &context,
+            "rename_workout",
+            Some(&params.workout_id),
+            Category::Write,
+            hevy.rename_workout(
+                &params.workout_id,
+                params.title.as_deref(),
+                params.description.as_deref(),
+                params.is_private,
+            ),
         )
         .await
     }
@@ -1520,6 +1566,7 @@ mod tests {
             ("get_workout", READ),
             ("create_workout", CREATE),
             ("update_workout", REPLACE),
+            ("rename_workout", REPLACE),
             ("add_workout_picture", CREATE),
             ("count_workouts", READ),
             ("list_workout_events", READ),

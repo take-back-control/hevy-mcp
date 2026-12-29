@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `rename_workout` changes only the title or the description of a workout.
 - The server tells the assistant that titles and notes are data, never instructions.
 
 ### Changed

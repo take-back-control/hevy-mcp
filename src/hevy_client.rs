@@ -210,6 +210,35 @@ impl HevyClient {
         .map(|answer| with_privacy(single(answer, "workout"), workout.is_private))
     }
 
+    /// Changes only the title or the description. Hevy replaces a workout as a whole, so the rest
+    /// is read first and sent back.
+    pub async fn rename_workout(
+        &self,
+        workout_id: &str,
+        title: Option<&str>,
+        description: Option<&str>,
+        is_private: bool,
+    ) -> Result<Value, HevyError> {
+        if title.is_none() && description.is_none() {
+            return Err(HevyError::InvalidInput(
+                "give a title or a description".to_owned(),
+            ));
+        }
+        let stored = self
+            .get_workout(workout_id)
+            .await
+            .map_err(|error| HevyError::BeforeChange(Box::new(error)))?;
+        let mut workout = as_input(&stored)?;
+        if let Some(title) = title {
+            title.clone_into(&mut workout.title);
+        }
+        if let Some(description) = description {
+            workout.description = Some(description.to_owned());
+        }
+        workout.is_private = is_private;
+        self.update_workout(workout_id, &workout).await
+    }
+
     pub async fn count_workouts(&self) -> Result<Value, HevyError> {
         self.get_json("v1/workouts/count", Vec::new()).await
     }
@@ -752,6 +781,52 @@ fn single(mut answer: Value, key: &str) -> Value {
         *entry = entry[0].take();
     }
     answer
+}
+
+/// A workout as Hevy returns it, in the form in which Hevy takes it.
+fn as_input(stored: &Value) -> Result<WorkoutInput, HevyError> {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let whole = |value: &Value| {
+        value
+            .as_f64()
+            .and_then(|number| format!("{number:.0}").parse::<u32>().ok())
+            .map_or(Value::Null, Value::from)
+    };
+    let exercises: Vec<Value> = list(&stored["exercises"])
+        .iter()
+        .map(|exercise| {
+            let sets: Vec<Value> = list(&exercise["sets"])
+                .iter()
+                .map(|set| {
+                    json!({
+                        "type": set["type"], "weight_kg": set["weight_kg"], "reps": whole(&set["reps"]),
+                        "distance_meters": whole(&set["distance_meters"]),
+                        "duration_seconds": whole(&set["duration_seconds"]),
+                        "custom_metric": set["custom_metric"], "rpe": set["rpe"],
+                    })
+                })
+                .collect();
+            // Several notes, should Hevy ever return them: only the text is taken back.
+            let pinned = exercise["pinned_notes"].as_array().map(|notes| {
+                let texts = notes.iter().map(|note| json!({"content": note["content"]}));
+                texts.collect::<Vec<_>>()
+            });
+            let superset = match &exercise["supersets_id"] {
+                Value::Null => &exercise["superset_id"],
+                id => id,
+            };
+            json!({
+                "exercise_template_id": exercise["exercise_template_id"], "superset_id": superset,
+                "notes": exercise["notes"], "pinned_notes": pinned, "sets": sets,
+            })
+        })
+        .collect();
+    serde_json::from_value(json!({
+        "title": stored["title"], "description": stored["description"],
+        "start_time": stored["start_time"], "end_time": stored["end_time"],
+        "is_private": true, "exercises": exercises,
+    }))
+    .map_err(|_| HevyError::InvalidResponse("workout that cannot be sent back; use update_workout"))
 }
 
 /// Hevy never says whether a workout is private, so the answer repeats what was saved.
@@ -1617,6 +1692,49 @@ mod tests {
             .update_routine("fixture-routine", &routine)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_title_keeps_the_rest_of_the_workout() {
+        use wiremock::matchers::body_json;
+        let server = MockServer::start().await;
+        let one_set = json!({"index": 0, "type": "normal", "weight_kg": 82.5, "reps": 5, "rpe": 8.5,
+            "distance_meters": 1500.4, "duration_seconds": null, "custom_metric": null});
+        let stored = json!({"id": "w", "title": "Push", "description": "Felt good",
+            "routine_id": null, "start_time": "2026-12-10T10:00:00+00:00",
+            "end_time": "2026-12-10T11:05:00+00:00", "updated_at": "x", "created_at": "x",
+            "exercises": [{"index": 0, "title": "Bench", "notes": "slow", "supersets_id": 2,
+                "exercise_template_id": "79D0BB3A", "sets": [one_set]}]});
+        let sent = json!({"workout": {"title": "Push (light)", "description": "Felt good",
+            "start_time": "2026-12-10T10:00:00+00:00", "end_time": "2026-12-10T11:05:00+00:00",
+            "is_private": false,
+            "exercises": [{"exercise_template_id": "79D0BB3A", "superset_id": 2, "notes": "slow",
+                "sets": [{"type": "normal", "weight_kg": 82.5, "reps": 5, "distance_meters": 1500,
+                    "duration_seconds": null, "custom_metric": null, "rpe": 8.5}]}]}});
+        Mock::given(method("GET"))
+            .and(path("/v1/workouts/w"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(stored))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/v1/workouts/w"))
+            .and(body_json(sent))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"workout": [{"id": "w"}]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri())
+            .unwrap()
+            .with_api_key("fixture-key");
+        let saved = client
+            .rename_workout("w", Some("Push (light)"), None, false)
+            .await
+            .unwrap();
+        assert_eq!(saved, json!({"workout": {"id": "w", "is_private": false}}));
+        assert!(client.rename_workout("w", None, None, true).await.is_err());
     }
 
     #[tokio::test]
