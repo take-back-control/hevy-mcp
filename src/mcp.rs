@@ -226,6 +226,7 @@ fn map_hevy_error(error: HevyError) -> ErrorData {
             }
             error
         }
+        HevyError::BeforeChange(error) => map_hevy_error(*error),
         other => structured_error(audit::HEVY_UPSTREAM_CODE, other.code(), &other.to_string()),
     }
 }

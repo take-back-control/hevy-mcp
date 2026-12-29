@@ -29,6 +29,11 @@ All notable changes to this project are documented here. The format follows
 - When a search for an exercise finds nothing, the list is read again if it is older than 20 seconds, so an exercise just made in the Hevy app is found. When the search finds others, a new one can still be missing for up to five minutes.
 - `update_routine` says that the routine leaves its folder when `folder_id` is left out.
 - An unknown field in `create_body_measurement` is answered with the valid names.
+- `update_body_measurement` no longer says that Hevy may have saved the change when it could not read the stored values and sent nothing.
+- `HEVY_MCP_ALLOWED_HOSTS` with `https://` or a path is refused at startup and by `--check-config`. Before, it was called valid and every request got `403`.
+- `--check-config` names each variable that starts with `HEVY_MCP_` and is no setting, such as a misspelled one. Before, it was ignored without a word.
+- When a port is taken, the error names the address and the setting.
+- In `.env.example`, the comment for `HEVY_MCP_BIND_ADDR` stands above it.
 
 ## [0.8.0] - 2026-12-28
 

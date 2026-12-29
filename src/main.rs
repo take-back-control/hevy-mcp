@@ -70,10 +70,10 @@ async fn main() -> Result<()> {
     let metrics_bind_addr = config.metrics_bind_addr;
     let app = build_app(config)?;
 
-    let listener = TcpListener::bind(bind_addr).await?;
+    let listener = listen(bind_addr, config::ENV_BIND_ADDR).await?;
     info!(%bind_addr, "hevy-mcp listening (public)");
 
-    let metrics_listener = TcpListener::bind(metrics_bind_addr).await?;
+    let metrics_listener = listen(metrics_bind_addr, config::ENV_METRICS_BIND_ADDR).await?;
     info!(%metrics_bind_addr, "hevy-mcp metrics listening (internal)");
     let result = serve(listener, app, metrics_listener).await;
     if let Some(provider) = tracer_provider
@@ -84,6 +84,13 @@ async fn main() -> Result<()> {
     result
 }
 
+/// Opens the port. The error names the address and the setting it comes from.
+async fn listen(address: std::net::SocketAddr, setting: &str) -> Result<TcpListener> {
+    TcpListener::bind(address)
+        .await
+        .with_context(|| format!("cannot listen on {address} ({setting})"))
+}
+
 /// Reads all settings, prints what they lead to and exits. Contacts nobody.
 #[allow(clippy::print_stdout)]
 fn check_config() -> Result<()> {
@@ -92,6 +99,10 @@ fn check_config() -> Result<()> {
     // Also finds mistakes that only show when the parts are put together.
     drop(build_app(config.clone())?);
     println!("Settings are valid.");
+    let names = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+    for name in config::unknown_settings(names) {
+        println!("Unknown setting, ignored: {name}");
+    }
     println!("Address:    {}", config.public_address());
     println!("Hevy:       {}", config.hevy_base_url);
     println!("Tools ({}):", tools.len());
@@ -225,7 +236,7 @@ fn init_tracing() -> Option<opentelemetry_sdk::trace::SdkTracerProvider> {
     let env_filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER));
     let (otel_layer, tracer_provider) = telemetry::try_build_otel_layer().unzip();
-    let json_layer = std::env::var("HEVY_MCP_LOG_FORMAT").as_deref() == Ok("json");
+    let json_layer = std::env::var(config::ENV_LOG_FORMAT).as_deref() == Ok("json");
     let registry = tracing_subscriber::registry()
         .with(env_filter)
         .with(otel_layer);
@@ -1110,6 +1121,45 @@ mod tests {
 
         let message = create_folder("http://127.0.0.1:1").await;
         assert!(!message.contains("may have saved"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_before_a_change_does_not_claim_a_change() {
+        for (status, code, advice) in [
+            (503, "hevy_upstream_error", "few minutes"),
+            (200, "hevy_invalid_response", "invalid JSON"),
+            (429, "hevy_rate_limited", "5 minutes"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/v1/body_measurements/2026-12-01"))
+                .respond_with(ResponseTemplate::new(status).set_body_string("{"))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let envelope = mcp_request(
+                router_with_hosts(&server.uri(), &["hevy-mcp.example"]),
+                "k",
+                "tools/call",
+                serde_json::json!({
+                    "name": "update_body_measurement",
+                    "arguments": {"date": "2026-12-01", "body": {"weight_kg": 80}}
+                }),
+            )
+            .await;
+            let message = envelope["error"]["message"].as_str().unwrap();
+            assert_eq!(envelope["error"]["data"]["code"], code, "{message}");
+            assert!(!message.contains("may have saved"), "{message}");
+            assert!(message.contains(advice), "{message}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_taken_port_is_named_with_its_setting() {
+        let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = taken.local_addr().unwrap();
+        let error = listen(address, "SETTING").await.unwrap_err().to_string();
+        assert_eq!(error, format!("cannot listen on {address} (SETTING)"));
     }
 
     #[tokio::test]

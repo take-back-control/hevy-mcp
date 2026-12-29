@@ -6,16 +6,32 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result};
 
-use crate::tool_access::ToolAccess;
+use crate::tool_access::{self, ToolAccess};
 
 const ENV_HEVY_BASE_URL: &str = "HEVY_MCP_HEVY_BASE_URL";
-const ENV_BIND_ADDR: &str = "HEVY_MCP_BIND_ADDR";
-const ENV_METRICS_BIND_ADDR: &str = "HEVY_MCP_METRICS_BIND_ADDR";
+pub const ENV_BIND_ADDR: &str = "HEVY_MCP_BIND_ADDR";
+pub const ENV_METRICS_BIND_ADDR: &str = "HEVY_MCP_METRICS_BIND_ADDR";
 const ENV_POD_IP: &str = "POD_IP";
 const ENV_RATE_LIMIT_READS: &str = "HEVY_MCP_RATE_LIMIT_READS_PER_MIN";
 const ENV_RATE_LIMIT_WRITES: &str = "HEVY_MCP_RATE_LIMIT_WRITES_PER_MIN";
 const ENV_ALLOWED_HOSTS: &str = "HEVY_MCP_ALLOWED_HOSTS";
 const ENV_ALLOWED_ORIGINS: &str = "HEVY_MCP_ALLOWED_ORIGINS";
+pub const ENV_LOG_FORMAT: &str = "HEVY_MCP_LOG_FORMAT";
+
+/// Every setting that starts with `HEVY_MCP_`.
+const KNOWN_SETTINGS: &[&str] = &[
+    ENV_HEVY_BASE_URL,
+    ENV_BIND_ADDR,
+    ENV_METRICS_BIND_ADDR,
+    ENV_RATE_LIMIT_READS,
+    ENV_RATE_LIMIT_WRITES,
+    ENV_ALLOWED_HOSTS,
+    ENV_ALLOWED_ORIGINS,
+    ENV_LOG_FORMAT,
+    tool_access::ENV_READ_ONLY,
+    tool_access::ENV_TOOLS,
+    tool_access::ENV_DISABLED_TOOLS,
+];
 
 const DEFAULT_HEVY_BASE_URL: &str = "https://api.hevyapp.com";
 const DEFAULT_RATE_LIMIT_READS: u32 = 60;
@@ -135,6 +151,42 @@ impl Config {
     }
 }
 
+/// The names in `names` that look like a setting of this server but are none,
+/// such as a misspelled one.
+pub fn unknown_settings(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut unknown: Vec<String> = names
+        .filter(|name| name.starts_with("HEVY_MCP_") && !KNOWN_SETTINGS.contains(&name.as_str()))
+        .collect();
+    without_service_links("HEVY_MCP_", &mut unknown);
+    unknown.sort();
+    unknown
+}
+
+/// Kubernetes sets `…SERVICE_HOST`, `…PORT` and more by itself where a Service
+/// has the name of this server.
+fn without_service_links(prefix: &str, names: &mut Vec<String>) {
+    if names.contains(&format!("{prefix}SERVICE_HOST")) {
+        names.retain(|name| {
+            let rest = &name[prefix.len()..];
+            !rest.starts_with("SERVICE_") && !rest.starts_with("PORT")
+        });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn what_kubernetes_adds_is_not_called_unknown() {
+    let left = |names: &[&str]| {
+        let mut names = names.iter().map(|name| format!("X_{name}")).collect();
+        without_service_links("X_", &mut names);
+        names
+    };
+    let added = ["SERVICE_HOST", "SERVICE_PORT_HTTP", "PORT", "PORT_80_TCP"];
+    assert!(left(&added).is_empty());
+    assert_eq!(left(&["SERVICE_HOST", "READONLY"]), ["X_READONLY"]);
+    assert_eq!(left(&["PORT"]), ["X_PORT"]);
+}
+
 /// An origin without a port allows every port. rmcp wants that said with `:*`:
 /// it warns about a bare one and will stop matching other ports.
 fn any_port(origin: &str) -> String {
@@ -193,6 +245,11 @@ fn parse_allowed_hosts(raw: Option<String>) -> Result<Vec<String>> {
         .any(|host| host.chars().any(char::is_whitespace))
     {
         anyhow::bail!("{ENV_ALLOWED_HOSTS} entries must not contain whitespace");
+    }
+    if let Some(host) = hosts.iter().find(|host| host.contains('/')) {
+        anyhow::bail!(
+            "{ENV_ALLOWED_HOSTS} takes host names without https:// and without a path, such as hevy-mcp.example.org, got: {host}"
+        );
     }
     Ok(hosts)
 }
@@ -327,6 +384,14 @@ mod tests {
             vec!["one.test", "two.test"]
         );
         assert!(parse_allowed_hosts(Some(" , ".to_owned())).is_err());
+        assert!(parse_allowed_hosts(Some("[::1]:3000,one.test:8443".to_owned())).is_ok());
+        for url in ["https://one.test", "one.test/mcp"] {
+            let error = parse_allowed_hosts(Some(format!("two.test,{url}"))).unwrap_err();
+            assert!(
+                error.to_string().ends_with(&format!("got: {url}")),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -344,6 +409,22 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn only_a_misspelled_setting_is_unknown() {
+        let documented: Vec<String> = include_str!("../.env.example")
+            .lines()
+            .filter_map(|line| line.trim_start_matches("# ").split_once('='))
+            .map(|(name, _)| name.to_owned())
+            .filter(|name| name.starts_with("HEVY_MCP_"))
+            .collect();
+        assert!(documented.len() > 5, "{documented:?}");
+        let misspelled = format!("HEVY_MCP_{}", "READONLY");
+        let names = documented
+            .into_iter()
+            .chain([misspelled.clone(), "PATH".to_owned()]);
+        assert_eq!(unknown_settings(names), [misspelled]);
     }
 
     /// Every setting in the code is in the README table, and the other way round.
@@ -376,5 +457,8 @@ mod tests {
             .collect();
         in_readme.sort_unstable();
         assert_eq!(in_code, in_readme);
+        let mut known = KNOWN_SETTINGS.to_vec();
+        known.sort_unstable();
+        assert_eq!(known, in_readme);
     }
 }

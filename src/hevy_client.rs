@@ -74,6 +74,9 @@ pub enum HevyError {
     InvalidResponse(&'static str),
     #[error("could not serialize Hevy request")]
     Serialization(#[source] serde_json::Error),
+    /// A read that a change needs first failed, so nothing was changed.
+    #[error("{0}")]
+    BeforeChange(Box<Self>),
 }
 
 impl HevyError {
@@ -91,6 +94,7 @@ impl HevyError {
                 "hevy_invalid_response"
             }
             Self::Serialization(_) => "hevy_serialization_error",
+            Self::BeforeChange(error) => error.code(),
         }
     }
 
@@ -578,7 +582,7 @@ impl HevyClient {
         let stored = self
             .get_json(&path, Vec::new())
             .await
-            .map_err(|error| no_measurement(error, date))?;
+            .map_err(|error| HevyError::BeforeChange(Box::new(no_measurement(error, date))))?;
         if stored["date"].as_str().is_none() {
             return Err(HevyError::InvalidResponse(
                 "body measurement without a date",
