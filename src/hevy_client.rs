@@ -783,48 +783,50 @@ fn single(mut answer: Value, key: &str) -> Value {
     answer
 }
 
-/// A workout as Hevy returns it, in the form in which Hevy takes it.
+/// A workout as Hevy returns it, in the form in which Hevy takes it. Whatever does not fit that
+/// form is an error, so that nothing is lost without a word.
 fn as_input(stored: &Value) -> Result<WorkoutInput, HevyError> {
-    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
-    let whole = |value: &Value| {
-        value
-            .as_f64()
-            .and_then(|number| format!("{number:.0}").parse::<u32>().ok())
-            .map_or(Value::Null, Value::from)
+    let each = |list: &Value, change: &dyn Fn(&Value) -> Value| {
+        list.as_array()
+            .map_or(Value::Null, |list| list.iter().map(change).collect())
     };
-    let exercises: Vec<Value> = list(&stored["exercises"])
-        .iter()
-        .map(|exercise| {
-            let sets: Vec<Value> = list(&exercise["sets"])
-                .iter()
-                .map(|set| {
-                    json!({
-                        "type": set["type"], "weight_kg": set["weight_kg"], "reps": whole(&set["reps"]),
-                        "distance_meters": whole(&set["distance_meters"]),
-                        "duration_seconds": whole(&set["duration_seconds"]),
-                        "custom_metric": set["custom_metric"], "rpe": set["rpe"],
-                    })
-                })
-                .collect();
-            // Several notes, should Hevy ever return them: only the text is taken back.
-            let pinned = exercise["pinned_notes"].as_array().map(|notes| {
-                let texts = notes.iter().map(|note| json!({"content": note["content"]}));
-                texts.collect::<Vec<_>>()
-            });
-            let superset = match &exercise["supersets_id"] {
-                Value::Null => &exercise["superset_id"],
-                id => id,
-            };
-            json!({
-                "exercise_template_id": exercise["exercise_template_id"], "superset_id": superset,
-                "notes": exercise["notes"], "pinned_notes": pinned, "sets": sets,
-            })
+    // 5.0 is 5; 7.5 stays and is refused below.
+    let whole = |value: &Value| {
+        let text = value.as_f64().map(|number| number.to_string());
+        text.and_then(|text| text.parse::<u32>().ok())
+            .map_or_else(|| value.clone(), Value::from)
+    };
+    let set = |set: &Value| {
+        let meters = &set["distance_meters"];
+        json!({
+            "type": set["type"], "weight_kg": set["weight_kg"], "reps": whole(&set["reps"]),
+            "distance_meters": meters.as_f64().map_or_else(|| meters.clone(), |m| whole(&json!(m.round()))),
+            "duration_seconds": whole(&set["duration_seconds"]),
+            "custom_metric": set["custom_metric"], "rpe": set["rpe"],
         })
-        .collect();
+    };
+    let exercise = |exercise: &Value| {
+        // Several notes, should Hevy ever return them: only the text is taken back.
+        let pinned = match each(
+            &exercise["pinned_notes"],
+            &|note| json!({"content": note["content"]}),
+        ) {
+            Value::Array(none) if none.is_empty() => Value::Null,
+            pinned => pinned,
+        };
+        let superset = match &exercise["supersets_id"] {
+            Value::Null => &exercise["superset_id"],
+            id => id,
+        };
+        json!({
+            "exercise_template_id": exercise["exercise_template_id"], "superset_id": superset,
+            "notes": exercise["notes"], "pinned_notes": pinned, "sets": each(&exercise["sets"], &set),
+        })
+    };
     serde_json::from_value(json!({
         "title": stored["title"], "description": stored["description"],
         "start_time": stored["start_time"], "end_time": stored["end_time"],
-        "is_private": true, "exercises": exercises,
+        "is_private": true, "exercises": each(&stored["exercises"], &exercise),
     }))
     .map_err(|_| HevyError::InvalidResponse("workout that cannot be sent back; use update_workout"))
 }
@@ -1735,6 +1737,15 @@ mod tests {
             .unwrap();
         assert_eq!(saved, json!({"workout": {"id": "w", "is_private": false}}));
         assert!(client.rename_workout("w", None, None, true).await.is_err());
+        for unfit in [
+            json!({"exercises": null}),
+            json!({"exercises": [{"exercise_template_id": "A", "sets": null}]}),
+            json!({"exercises": [{"exercise_template_id": "A", "sets": [{"type": "normal", "reps": 7.5}]}]}),
+        ] {
+            let mut stored = json!({"title": "x", "start_time": "x", "end_time": "x"});
+            stored["exercises"] = unfit["exercises"].clone();
+            assert!(super::as_input(&stored).is_err(), "{stored}");
+        }
     }
 
     #[tokio::test]
