@@ -337,7 +337,7 @@ struct RenameWorkoutParams {
     #[serde(default)]
     description: Option<String>,
     /// True hides the workout from followers. Hevy does not show the present setting and every
-    /// change sets it, so ask the user first.
+    /// change sets it, so ask the user first, unless you know it from this conversation.
     is_private: bool,
 }
 
@@ -520,7 +520,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "List Hevy workouts, up to 10 per page; use `page` for more.",
+        description = "List Hevy workouts, newest first, up to 10 per page; use `page` for more.",
         annotations(
             title = "List workouts",
             read_only_hint = true,

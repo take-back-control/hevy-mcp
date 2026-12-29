@@ -1226,7 +1226,7 @@ pub struct WorkoutInput {
     pub end_time: String,
     /// True hides it from followers. For a new workout: if the user did not say, send true and
     /// tell them. For an update: Hevy does not show the present setting and every update sets it,
-    /// so ask the user first.
+    /// so ask the user first, unless you know it from this conversation.
     pub is_private: bool,
     pub exercises: Vec<WorkoutExerciseInput>,
 }
