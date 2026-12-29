@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `update_workout` answers with one object, as `create_workout` does, and the description of `is_private` says that Hevy does not show the present setting.
 - A new workout or routine comes back as one object instead of a list of one, and a saved workout says whether it is private. A body measurement leaves out what was not measured, and the exercise history calls the kind of a set `type`, as everywhere else.
 - The schema says which fields a set needs for which type of exercise.
 - The descriptions say to ask whether a new workout is private, and what happens when a day already has a body measurement.

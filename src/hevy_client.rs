@@ -207,7 +207,7 @@ impl HevyClient {
             &json!({ "workout": workout }),
         )
         .await
-        .map(|answer| with_privacy(answer, workout.is_private))
+        .map(|answer| with_privacy(single(answer, "workout"), workout.is_private))
     }
 
     pub async fn count_workouts(&self) -> Result<Value, HevyError> {
@@ -1147,8 +1147,9 @@ pub struct WorkoutInput {
     pub start_time: String,
     /// ISO 8601 with offset, e.g. 2026-10-24T19:00:00+08:00.
     pub end_time: String,
-    /// True hides it from followers. Ask the user unless they said it or `get_workout` returned
-    /// it.
+    /// True hides it from followers. For a new workout: if the user did not say, send true and
+    /// tell them. For an update: Hevy does not show the present setting and every update sets it,
+    /// so ask the user first.
     pub is_private: bool,
     pub exercises: Vec<WorkoutExerciseInput>,
 }
@@ -1235,8 +1236,9 @@ pub struct RoutineExerciseInput {
     /// The notes of this exercise, in order. Hevy then ignores `notes`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned_notes: Option<Vec<ExerciseNoteInput>>,
-    /// The `type` of the exercise template names the fields a set needs: `weight_reps` weight and
-    /// reps, `reps_only` reps, `duration` the seconds, `distance_duration` distance and seconds.
+    /// The `type` of the exercise template names the fields a set can have: `weight_reps` weight
+    /// and reps, `reps_only` reps, `duration` the seconds, `distance_duration` distance or seconds
+    /// or both. A routine has no `rpe`: leave it out when you copy a workout.
     pub sets: Vec<RoutineSetInput>,
 }
 
