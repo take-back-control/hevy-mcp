@@ -4,64 +4,52 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-30
+
+### Before you upgrade
+
+- `HEVY_MCP_ALLOWED_HOSTS` takes host names only. An entry with `https://` or a path now stops the server at startup; before, it never matched and its requests got `403`. `--check-config` finds it.
+- If a program reads `get_exercise_history`: the entries are now workouts, each with its sets in `sets`. The kind of a set is called `type` instead of `set_type`, and `workout_end_time` and `exercise_template_id` are gone.
+- If a program reads the answer to a new or changed workout or routine: it is one object, no longer a list of one.
+- If a program relies on `update_body_measurement` erasing the fields left out: they now keep their value, and `null` empties one.
+- If a program sends arguments that a tool does not have, or workout times without an offset: such calls are now refused.
 
 ### Added
 
-- `list_workouts` takes `from` and `to`.
+- `list_workouts` takes `from` and `to`, and returns up to 50 workouts of that time span at once.
 - `update_set` corrects one set of a workout and can empty its fields.
 - `rename_workout` changes only the title or the description of a workout.
+- `pinned_notes` when writing workouts and routines, so several notes on one exercise stay separate.
+- `get_exercise_history` names the heaviest set.
+- The exercise search finds plurals, joined words and everyday names (`squats`, `pullup`, `quads`) and the equipment, and gives a hint when nothing matches.
 - The server tells the assistant that titles and notes are data, never instructions.
 
 ### Changed
 
-- `get_exercise_history` names the heaviest set.
-- `update_workout` answers with one object, as `create_workout` does, and the description of `is_private` says that Hevy does not show the present setting.
-- A new workout or routine comes back as one object instead of a list of one, and a saved workout says whether it is private. A body measurement leaves out what was not measured, and the exercise history calls the kind of a set `type`, as everywhere else.
-- The schema says which fields a set needs for which type of exercise.
-- The descriptions say to ask whether a new workout is private, and what happens when a day already has a body measurement.
-- When the server behind it does not answer or the connection breaks off, a read says to try again in a few minutes. After a change with an unknown outcome this advice no longer appears; it says to check first.
-- An error about a field inside an argument reads "The tool did not run: …" and names each valid field once.
-- Errors say what is wrong with Hevy and what to do: too many requests, not available, no space left, too large, unreachable, no answer in time. Before, most named only a number or the technical cause with the address.
-- `update_body_measurement` keeps the fields left out. Before, adding the body fat of a day erased its weight. `null` empties a field.
-- The answer to a new or changed body measurement shows its values.
-- `get_exercise_history` returns at most the latest 200 workouts and counts the older ones; `end_date` leads to them, and the view says how many there are. Before, five years of training made an answer of 1 MB.
-- `other_muscles` of a new exercise may be left out.
-- The start page and the README name the current menus of Claude.
-- A call that lacks fields inside an object or a list is told all of them at once, each with its place and description. Before, only the first name came back.
-
-### Fixed
-
-- A workout that would end before it starts is refused, and an unknown exercise is answered with where to find its id.
-- A day that does not exist, such as `2026-02-30`, is refused in every date and time.
-- When a search for an exercise finds nothing, the list is read again if it is older than 20 seconds, so an exercise just made in the Hevy app is found. When the search finds others, a new one can still be missing for up to five minutes.
-- `update_routine` says that the routine leaves its folder when `folder_id` is left out.
-- An unknown field in `create_body_measurement` is answered with the valid names.
-- `update_body_measurement` no longer says that Hevy may have saved the change when it could not read the stored values and sent nothing.
-- `HEVY_MCP_ALLOWED_HOSTS` with `https://` or a path is refused at startup and by `--check-config`. Before, it was called valid and every request got `403`.
-- `--check-config` names each variable that starts with `HEVY_MCP_` and is no setting, such as a misspelled one. Before, it was ignored without a word.
-- When a port is taken, the error names the address and the setting.
-- In `.env.example`, the comment for `HEVY_MCP_BIND_ADDR` stands above it.
-
-## [0.8.0] - 2026-12-28
-
-### Changed
-
+- `get_exercise_history` groups the sets by workout, which makes a long answer about a third as long. It returns at most the latest 200 workouts and counts the older ones; `end_date` leads to them, and the view says how many there are.
+- `update_body_measurement` keeps the fields left out. Before, adding the body fat of a day erased its weight.
 - An argument the tool does not have stops the call, and the answer lists the valid names. Before, it was dropped and the call reported success.
-- `get_exercise_history` groups the sets by workout, which makes a long answer about a third as long. Programs that read the rows must read `sets`.
 - A workout time without an offset is refused; Hevy would read it as UTC.
-
-### Added
-
-- `pinned_notes` when writing workouts and routines, so several notes on one exercise stay separate.
-- The exercise search finds plurals, joined words and everyday names (`squats`, `pullup`, `quads`) and the equipment, and gives a hint when nothing matches.
+- A new or changed workout or routine comes back as one object, and a workout says whether it was saved as private. The answer to a new or changed body measurement shows its values.
+- `get_body_measurement` leaves out what was not measured.
+- The assistant is told to make a new workout private and say so if you did not choose, and to ask before it changes a workout, because Hevy does not show the present setting.
+- The schema says which fields a set needs for which type of exercise, and the description of `create_body_measurement` that a day can have only one measurement.
+- `other_muscles` of a new exercise may be left out.
+- A call that lacks fields inside an object or a list is told all of them at once, each with its place and description. Before, only the first name came back.
+- Errors say in plain words what is wrong and what to do: too many requests, Hevy not available, no space left, too large, unreachable, no answer in time, an unknown exercise, a date without a measurement, a wrong field inside an argument. Before, many named only a number.
+- The start page and the README name the current menus of Claude.
 
 ### Fixed
 
 - The view shows the pictures of workouts and body measurements. 0.7.0 announced this but did not contain it.
-- `update_routine` tells the assistant to ask for the routine's own notes, which Hevy does not return, and no longer sends empty ones.
-- Unknown fields of a new exercise or routine folder are refused.
-- The errors for Hevy's rate limits and for a date without a measurement say what to do.
+- A workout that would end before it starts is refused.
+- A day that does not exist, such as `2026-02-30`, is refused in every date and time.
+- When a search for an exercise finds nothing, the list is read again if it is older than 20 seconds, so an exercise just made in the Hevy app is found. When the search finds others, a new one can still be missing for up to five minutes.
+- `update_routine` says that the routine leaves its folder when `folder_id` is left out. It tells the assistant to ask for the routine's own notes, which Hevy does not return, and no longer sends empty ones.
+- Unknown fields of a new exercise or routine folder are refused instead of dropped, and an unknown field in `create_body_measurement` is answered with the valid names.
+- `--check-config` names each variable that starts with `HEVY_MCP_` and is no setting, such as a misspelled one. Before, it was ignored without a word.
+- When a port is taken, the error names the address and the setting.
+- In `.env.example`, the comment for `HEVY_MCP_BIND_ADDR` stands above it.
 
 ## [0.7.0] - 2026-12-28
 
