@@ -2592,6 +2592,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_exercise_comes_back_whole_or_at_least_with_its_id() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/exercise_templates"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "new-1"})))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/exercise_templates/new-1"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"id": "new-1", "title": "Sled"})),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri()).unwrap().with_api_key("key");
+        let body = serde_json::from_value(json!({"exercise": {
+            "title": "Sled", "exercise_type": "weight_reps", "equipment_category": "other",
+            "muscle_group": "quadriceps", "other_muscles": []
+        }}))
+        .unwrap();
+        let whole = client.create_exercise_template(&body).await.unwrap();
+        assert_eq!(whole["title"], "Sled");
+        // Now the read fails. The exercise is made all the same.
+        let bare = client.create_exercise_template(&body).await.unwrap();
+        assert_eq!(bare, json!({"id": "new-1"}));
+    }
+
+    #[tokio::test]
     async fn an_exercise_just_made_in_the_app_is_found() {
         let server = MockServer::start().await;
         for templates in [json!([]), json!([{"id": "n", "title": "New press"}])] {
