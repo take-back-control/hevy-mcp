@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `create_exercise_template` returns the saved exercise, not only its id.
+- The tools say that a workout can be deleted only in the Hevy app.
+
 ### Fixed
 
 - An empty answer that Hevy labels as a web page counts as done. Before, the tool reported an error although the change was made.

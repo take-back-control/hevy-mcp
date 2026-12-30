@@ -560,6 +560,15 @@ impl HevyClient {
         .await
     }
 
+    fn forget_templates(&self, key: &[u8; 32]) {
+        let mut cache = self
+            .templates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.entries.remove(key);
+    }
+
     pub async fn create_exercise_template(
         &self,
         body: &CreateExerciseTemplateBody,
@@ -568,14 +577,16 @@ impl HevyClient {
         let key = self.template_cache_key()?;
         let result = self.post_json("v1/exercise_templates", body).await;
         // Also after an error: Hevy may have stored the template.
-        let mut cache = self
-            .templates
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.generation = cache.generation.wrapping_add(1);
-        cache.entries.remove(&key);
-        drop(cache);
-        result
+        self.forget_templates(&key);
+        // Hevy answers with the id alone. The template is made, so a failed
+        // read is no error.
+        let created = result?;
+        if let Some(id) = created["id"].as_str()
+            && let Ok(saved) = self.get_exercise_template(id).await
+        {
+            return Ok(saved);
+        }
+        Ok(created)
     }
 
     pub async fn list_routine_folders(
