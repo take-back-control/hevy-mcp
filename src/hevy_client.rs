@@ -826,12 +826,13 @@ impl HevyClient {
             }
             return Err(error);
         }
-        if crate::upstream::is_web_page(response.headers()) {
-            return Err(HevyError::WebPage);
-        }
+        let web_page = crate::upstream::is_web_page(response.headers());
         let bytes = response.bytes().await.map_err(HevyError::Transport)?;
         if bytes.is_empty() {
             return Ok(json!({ "ok": true }));
+        }
+        if web_page {
+            return Err(HevyError::WebPage);
         }
         serde_json::from_slice(&bytes).map_err(HevyError::InvalidJson)
     }
@@ -1869,7 +1870,7 @@ mod tests {
             .await;
         Mock::given(method("DELETE"))
             .and(path("/v1/pinned_notes/n-1"))
-            .respond_with(ResponseTemplate::new(204))
+            .respond_with(ResponseTemplate::new(204).insert_header("content-type", "text/html"))
             .expect(1)
             .mount(&server)
             .await;
