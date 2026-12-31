@@ -177,7 +177,7 @@ impl HevyClient {
         page_size: Option<u32>,
     ) -> Result<Value, HevyError> {
         let (query, note) = pagination_query(page, page_size, MAX_STANDARD_PAGE_SIZE);
-        self.get_json("v1/workouts", query)
+        self.get_page("v1/workouts", query)
             .await
             .map(|value| with_pagination_note(value, note))
     }
@@ -361,7 +361,7 @@ impl HevyClient {
             validate_day_of(since, "since")?;
             query.push(("since".to_owned(), since.to_owned()));
         }
-        self.get_json("v1/workouts/events", query)
+        self.get_page("v1/workouts/events", query)
             .await
             .map(|value| with_pagination_note(value, note))
     }
@@ -372,7 +372,7 @@ impl HevyClient {
         page_size: Option<u32>,
     ) -> Result<Value, HevyError> {
         let (query, note) = pagination_query(page, page_size, MAX_STANDARD_PAGE_SIZE);
-        self.get_json("v1/routines", query)
+        self.get_page("v1/routines", query)
             .await
             .map(|value| with_pagination_note(value, note))
     }
@@ -411,7 +411,7 @@ impl HevyClient {
         page_size: Option<u32>,
     ) -> Result<Value, HevyError> {
         let (query, note) = pagination_query(page, page_size, MAX_TEMPLATE_PAGE_SIZE);
-        self.get_json("v1/exercise_templates", query)
+        self.get_page("v1/exercise_templates", query)
             .await
             .map(|value| with_pagination_note(value, note))
     }
@@ -595,7 +595,7 @@ impl HevyClient {
         page_size: Option<u32>,
     ) -> Result<Value, HevyError> {
         let (query, note) = pagination_query(page, page_size, MAX_STANDARD_PAGE_SIZE);
-        self.get_json("v1/routine_folders", query)
+        self.get_page("v1/routine_folders", query)
             .await
             .map(|value| with_pagination_note(value, note))
     }
@@ -696,7 +696,7 @@ impl HevyClient {
         page_size: Option<u32>,
     ) -> Result<Value, HevyError> {
         let (query, note) = pagination_query(page, page_size, MAX_STANDARD_PAGE_SIZE);
-        self.get_json("v1/body_measurements", query)
+        self.get_page("v1/body_measurements", query)
             .await
             .map(|value| with_pagination_note(value, note))
     }
@@ -777,6 +777,17 @@ impl HevyClient {
 
     async fn get_json(&self, path: &str, query: Vec<(String, String)>) -> Result<Value, HevyError> {
         self.request_json(Method::GET, path, query, None).await
+    }
+
+    /// [`Self::get_json`] for a page of a list: Hevy answers 404 after the last one.
+    async fn get_page(&self, path: &str, query: Vec<(String, String)>) -> Result<Value, HevyError> {
+        self.get_json(path, query).await.map_err(|error| match error {
+            HevyError::NotFound => HevyError::InvalidInput(
+                "there is no such page: the list ends before it, or is empty. `page_count` of page 1 says how many there are"
+                    .to_owned(),
+            ),
+            other => other,
+        })
     }
 
     async fn post_json<T: Serialize + Sync>(
@@ -2834,6 +2845,26 @@ mod tests {
                 .unwrap();
         }
         assert!(client.templates.lock().unwrap().entries.len() <= TEMPLATE_CACHE_KEYS);
+    }
+
+    #[tokio::test]
+    async fn a_page_after_the_last_one_is_no_wrong_id() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let client = HevyClient::new(&server.uri())
+            .unwrap()
+            .with_api_key("test-hevy-key");
+        let page = client.list_body_measurements(Some(2), None).await;
+        assert!(
+            page.unwrap_err()
+                .to_string()
+                .contains("there is no such page")
+        );
+        let routine = client.get_routine("none").await;
+        assert!(matches!(routine, Err(HevyError::NotFound)));
     }
 
     #[tokio::test]

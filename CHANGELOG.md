@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format follows
 - `get_exercise_history` gives the workouts newest first. Before, they came in the order Hevy sent them.
 - The tools say what only the Hevy app can do: rename or delete a folder and change the order of routines.
 
+- A page after the last one is reported as such. Before, the answer spoke of a wrong id.
+- `rename_workout` and `get_workout` say what Hevy does with the privacy of a workout.
 - `create_exercise_template` returns the saved exercise, not only its id.
 - The tools say that a workout can be deleted only in the Hevy app.
 - When Hevy refuses the API key, the answer says where to get the current one and where to put it.

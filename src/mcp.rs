@@ -578,7 +578,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "Get one Hevy workout by ID.",
+        description = "Get one Hevy workout by ID. Hevy does not say whether it is private.",
         annotations(
             title = "Get workout",
             read_only_hint = true,
@@ -656,7 +656,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "Change only the title or the description of a workout. Exercises, sets and times stay; Hevy keeps distances in whole meters.",
+        description = "Change the title or the description of a workout. Exercises, sets and times stay, but every change also sets who can see it (`is_private`); Hevy keeps distances in whole meters.",
         annotations(
             title = "Rename workout",
             read_only_hint = false,
