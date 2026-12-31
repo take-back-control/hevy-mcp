@@ -1195,7 +1195,7 @@ fn nonempty_optional<'a>(
 const MAX_HISTORY_WORKOUTS: usize = 200;
 
 /// The working set with the most weight, of two the one with more repetitions,
-/// then the earlier one.
+/// distance or time, then the earlier one.
 fn heaviest_set(rows: &[Value]) -> Option<Value> {
     let number = |row: &Value, key: &str| row[key].as_f64().unwrap_or(0.0);
     let start = |row: &Value| row["workout_start_time"].as_str().and_then(timestamp);
@@ -1206,14 +1206,23 @@ fn heaviest_set(rows: &[Value]) -> Option<Value> {
             number(a, "weight_kg")
                 .total_cmp(&number(b, "weight_kg"))
                 .then(number(a, "reps").total_cmp(&number(b, "reps")))
+                .then(number(a, "distance_meters").total_cmp(&number(b, "distance_meters")))
+                .then(number(a, "duration_seconds").total_cmp(&number(b, "duration_seconds")))
                 .then(start(b).cmp(&start(a)))
         })?;
-    Some(json!({
+    let mut best = json!({
         "weight_kg": row["weight_kg"],
         "reps": row["reps"],
         "workout_id": row["workout_id"],
         "workout_start_time": row["workout_start_time"],
-    }))
+    });
+    // A farmer's walk, a plank with a plate.
+    for key in ["distance_meters", "duration_seconds"] {
+        if !row[key].is_null() {
+            best[key] = row[key].clone();
+        }
+    }
+    Some(best)
 }
 
 /// For an exercise without weight: the farthest, longest or most repeated
@@ -2434,6 +2443,12 @@ mod tests {
         let light = by_workout(json!({"exercise_history": [row("1", "normal", Value::Null, 9)]}));
         assert!(light.get("heaviest_set").is_none());
         assert_eq!(light["most_reps_set"]["reps"], 9);
+        let walk = |id: &str, metres: u32| {
+            json!({"workout_id": id, "workout_start_time": format!("2026-12-0{id}T10:00:00Z"),
+                "set_type": "normal", "weight_kg": 40, "reps": null, "distance_meters": metres})
+        };
+        let walks = by_workout(json!({"exercise_history": [walk("1", 20), walk("9", 60)]}));
+        assert_eq!(walks["heaviest_set"]["distance_meters"], 60);
     }
 
     #[test]
