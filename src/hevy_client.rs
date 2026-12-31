@@ -1337,7 +1337,7 @@ fn by_workout(mut history: Value) -> Value {
 fn template_matches(template: &Value, word: &str) -> bool {
     let similar: &[&str] = match word {
         "abs" | "core" => &["abdominals"],
-        "arm" | "arms" => &["biceps", "triceps", "forearms"],
+        "arm" | "arms" => &["arm", "biceps", "triceps", "forearms"],
         "back" => &["lats", "traps"],
         "leg" | "legs" => &["leg", "quadriceps", "hamstrings", "calves", "glutes"],
         "ups" => &["up"],
@@ -2356,6 +2356,7 @@ mod tests {
         let squat = json!({"title": "Squat (Barbell)", "primary_muscle_group": "quadriceps"});
         let pull = json!({"title": "Pull Up", "primary_muscle_group": "lats"});
         let bench = json!({"title": "Bench Press (Cable)", "equipment": "machine"});
+        let straight = json!({"title": "Straight Arm Pulldown", "primary_muscle_group": "lats"});
         let crunch = json!({"title": "Crunch", "primary_muscle_group": "abdominals"});
         for (template, word) in [
             (&squat, "squats"),
@@ -2368,6 +2369,7 @@ mod tests {
             (&crunch, "abs"),
             (&crunch, "core"),
             (&pull, "back"),
+            (&straight, "arms"),
             (&squat, "legs"),
         ] {
             assert!(template_matches(template, word), "{word}");
