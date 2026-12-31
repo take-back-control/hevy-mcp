@@ -826,6 +826,7 @@ impl HevyClient {
             .base_url
             .join(path)
             .map_err(|error| HevyError::InvalidInput(error.to_string()))?;
+        let is_read = method == Method::GET;
         let mut request = self
             .http
             .request(method, url)
@@ -854,11 +855,17 @@ impl HevyClient {
         }
         let web_page = crate::upstream::is_web_page(response.headers());
         let bytes = response.bytes().await.map_err(HevyError::Transport)?;
-        if bytes.is_empty() {
+        if bytes.is_empty() && !is_read {
             return Ok(json!({ "ok": true }));
         }
         if web_page {
             return Err(HevyError::WebPage);
+        }
+        if is_read {
+            // Every read answers with an object; anything else is no data.
+            return serde_json::from_slice::<serde_json::Map<_, _>>(&bytes)
+                .map(Value::Object)
+                .map_err(HevyError::InvalidJson);
         }
         serde_json::from_slice(&bytes).map_err(HevyError::InvalidJson)
     }
@@ -2784,6 +2791,23 @@ mod tests {
             ));
         }
         assert!(client.templates.lock().unwrap().entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_read_without_data_is_an_error() {
+        for body in ["", "null", "[]", "7"] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount(&server)
+                .await;
+            let client = HevyClient::new(&server.uri()).unwrap().with_api_key("key");
+            let answer = client.get_json("v1/workouts", Vec::new()).await;
+            assert!(
+                matches!(answer, Err(HevyError::InvalidJson(_))),
+                "{body}: {answer:?}"
+            );
+        }
     }
 
     #[tokio::test]

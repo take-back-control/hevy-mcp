@@ -25,6 +25,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An empty or meaningless answer of Hevy to a read is an error. Before, it looked like a success.
 - An empty answer that Hevy labels as a web page counts as done. Before, the tool reported an error although the change was made.
 
 ## [0.8.0] - 2026-12-30
