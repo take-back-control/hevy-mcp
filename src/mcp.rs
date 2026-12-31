@@ -181,12 +181,12 @@ fn map_hevy_error(error: HevyError) -> ErrorData {
         HevyError::ApiKeyMissing => structured_error(
             HEVY_API_KEY_MISSING_CODE,
             "hevy_api_key_missing",
-            "hevy_api_key_missing",
+            "this connection has no Hevy API key. Copy it from developers.hevy.com/api-key (it needs Hevy Pro) and put it into the settings of the connector",
         ),
         HevyError::Unauthorized => structured_error(
             HEVY_API_KEY_REJECTED_CODE,
             "hevy_api_key_rejected",
-            "Hevy rejected the API key",
+            "Hevy does not accept the API key of this connection. Copy the current one from developers.hevy.com/api-key (it needs Hevy Pro) and put it into the settings of the connector; trying again does not help",
         ),
         HevyError::RateLimited => structured_error(
             HEVY_RATE_LIMITED_CODE,
@@ -1484,7 +1484,9 @@ mod tests {
     fn missing_key_error_has_machine_readable_code() {
         let error = map_hevy_error(HevyError::ApiKeyMissing);
         assert_eq!(error.code.0, HEVY_API_KEY_MISSING_CODE);
-        assert_eq!(error.message, "hevy_api_key_missing");
+        assert!(error.message.contains("settings of the connector"));
+        let refused = map_hevy_error(HevyError::Unauthorized);
+        assert!(refused.message.contains("settings of the connector"));
         assert_eq!(
             error.data.as_ref().and_then(|data| data.get("code")),
             Some(&Value::String("hevy_api_key_missing".to_owned()))
