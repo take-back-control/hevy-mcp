@@ -899,7 +899,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "List exercise templates available to the Hevy account.",
+        description = "List exercise templates available to the Hevy account. Only get_exercise_template shows which other muscles an exercise works.",
         annotations(
             title = "List exercise templates",
             read_only_hint = true,
@@ -1190,7 +1190,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "Get exercise history for one exercise template, grouped by workout, newest first. Returns the workouts between start_date and end_date, at most the latest 200; `older_workouts` counts the ones left out. `heaviest_set` is the one with the most weight in that time, without warm-ups; in an assisted exercise the weight is the help. An exercise without weight has `farthest_set`, `longest_set` or `most_reps_set` instead. The last 3 months are enough for most questions.",
+        description = "Get exercise history for one exercise template, grouped by workout, newest first. Returns the workouts between start_date and end_date, at most the latest 200; `older_workouts` counts the ones left out. `heaviest_set` is the one with the most weight in that time, without warm-ups; in an assisted exercise the weight is the help. An exercise without weight has `farthest_set`, `longest_set` or `most_reps_set` instead. What was noted in a workout is only in get_workout and list_workouts. The last 3 months are enough for most questions.",
         annotations(
             title = "Get exercise history",
             read_only_hint = true,

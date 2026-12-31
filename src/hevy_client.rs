@@ -1335,13 +1335,17 @@ fn by_workout(mut history: Value) -> Value {
 /// People write `squats`, `pullup` and `abs`; Hevy has `Squat (Barbell)`,
 /// `Pull Up` and `abdominals`.
 fn template_matches(template: &Value, word: &str) -> bool {
-    let similar = match word {
-        "abs" => "abdominals",
-        "ups" => "up",
-        _ if word.len() > 3 => word.strip_suffix('s').unwrap_or(word),
-        _ => word,
+    let similar: &[&str] = match word {
+        "abs" | "core" => &["abdominals"],
+        "arm" | "arms" => &["biceps", "triceps", "forearms"],
+        "back" => &["lats", "traps"],
+        "leg" | "legs" => &["leg", "quadriceps", "hamstrings", "calves", "glutes"],
+        "ups" => &["up"],
+        _ if word.len() > 3 => &[word.strip_suffix('s').unwrap_or(word)],
+        _ => &[],
     };
-    template_contains(template, word) || template_contains(template, similar)
+    let mut words = std::iter::once(&word).chain(similar);
+    words.any(|word| template_contains(template, word))
 }
 
 fn template_contains(template: &Value, word: &str) -> bool {
@@ -2362,6 +2366,9 @@ mod tests {
             (&bench, "benchpress"),
             (&bench, "machine"),
             (&crunch, "abs"),
+            (&crunch, "core"),
+            (&pull, "back"),
+            (&squat, "legs"),
         ] {
             assert!(template_matches(template, word), "{word}");
         }

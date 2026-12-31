@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows
 
 - `create_exercise_template` returns the saved exercise, not only its id.
 - The tools say that a workout can be deleted only in the Hevy app.
+- The exercise search finds `back`, `legs`, `arms` and `core` by their muscles.
 
 ### Fixed
 
