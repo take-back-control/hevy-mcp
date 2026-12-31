@@ -237,7 +237,7 @@ impl HevyClient {
                 return Ok(json!({ "workouts": found, PAGINATION_NOTE_KEY: note }));
             }
             if older || page >= pages {
-                return Ok(json!({ "workouts": found }));
+                return Ok(json!({ "count": found.len(), "workouts": found }));
             }
         }
         let note = "Not all workouts were read; use a shorter time span.";
@@ -1216,6 +1216,39 @@ fn heaviest_set(rows: &[Value]) -> Option<Value> {
     }))
 }
 
+/// For an exercise without weight: the farthest, longest or most repeated
+/// working set, whichever its sets have, and of equals the earliest.
+fn best_unweighted_set(rows: &[Value]) -> Option<(&'static str, Value)> {
+    let start = |row: &Value| row["workout_start_time"].as_str().and_then(timestamp);
+    [
+        ("farthest_set", "distance_meters"),
+        ("longest_set", "duration_seconds"),
+        ("most_reps_set", "reps"),
+    ]
+    .into_iter()
+    .find_map(|(name, field)| {
+        let number = |row: &Value| row[field].as_f64().unwrap_or(0.0);
+        let row = rows
+            .iter()
+            .filter(|row| number(row) > 0.0 && row["set_type"] != "warmup")
+            .max_by(|a, b| {
+                number(a)
+                    .total_cmp(&number(b))
+                    .then(start(b).cmp(&start(a)))
+            })?;
+        let mut best = json!({
+            "workout_id": row["workout_id"],
+            "workout_start_time": row["workout_start_time"],
+        });
+        for key in ["distance_meters", "duration_seconds", "reps"] {
+            if !row[key].is_null() {
+                best[key] = row[key].clone();
+            }
+        }
+        Some((name, best))
+    })
+}
+
 /// Puts the sets of an exercise history under their workout. Hevy repeats the
 /// workout on every set, which made up two thirds of a long answer.
 fn by_workout(mut history: Value) -> Value {
@@ -1227,7 +1260,9 @@ fn by_workout(mut history: Value) -> Value {
         return history;
     };
     let mut workouts: Vec<Value> = Vec::new();
-    let heaviest = heaviest_set(rows);
+    let best = heaviest_set(rows)
+        .map(|set| ("heaviest_set", set))
+        .or_else(|| best_unweighted_set(rows));
     for mut row in std::mem::take(rows) {
         let Some(set) = row.as_object_mut() else {
             continue;
@@ -1272,9 +1307,11 @@ fn by_workout(mut history: Value) -> Value {
         workouts.retain(|workout| start(workout) >= first);
     }
     let left_out = all - workouts.len();
+    // Hevy promises no order.
+    workouts.sort_by_key(|workout| std::cmp::Reverse(start(workout)));
     *rows = workouts;
-    if let Some(heaviest) = heaviest {
-        history["heaviest_set"] = heaviest;
+    if let Some((name, set)) = best {
+        history[name] = set;
     }
     if left_out > 0 {
         history["older_workouts"] = json!(left_out);
@@ -1491,7 +1528,8 @@ pub struct WorkoutInput {
     pub end_time: String,
     /// True hides it from followers. For a new workout: if the user did not say, send true and
     /// tell them. For an update: Hevy does not show the present setting and every update sets it,
-    /// so ask the user first, unless you know it from this conversation.
+    /// so ask the user first, unless you know it from this conversation. If you cannot ask, send
+    /// true and tell them.
     pub is_private: bool,
     pub exercises: Vec<WorkoutExerciseInput>,
 }
@@ -2011,6 +2049,7 @@ mod tests {
             .map(|w| &w["id"])
             .collect();
         assert_eq!(ids, ["c", "b"]);
+        assert_eq!(between["count"], 2);
         for (from, to) in [
             ("2026-12-01", None),
             ("2026-12-02T00:00:00Z", Some("2026-12-01T00:00:00Z")),
@@ -2055,6 +2094,7 @@ mod tests {
         assert_eq!(before["workouts"], json!([]));
         let many = days("2025-06-01T00:00:00Z", "2026-12-01T00:00:00Z").await;
         assert_eq!(many["workouts"].as_array().unwrap().len(), 50);
+        assert!(many.get("count").is_none());
         assert_eq!(many["workouts"][0]["start_time"], "2026-11-30T10:00:00Z");
     }
 
@@ -2366,7 +2406,9 @@ mod tests {
             json!({"exercise_history": [
                 workout("a", json!([{"reps": 8, "type": "normal"}, {"reps": 6, "type": "normal"}])),
                 workout("b", json!([{"reps": 5, "type": "normal"}])),
-            ]})
+            ], "most_reps_set": {
+                "reps": 8, "workout_id": "a", "workout_start_time": "2026-12-01T10:00:00Z"
+            }})
         );
         let other = json!({"message": "x"});
         assert_eq!(by_workout(other.clone()), other);
@@ -2391,6 +2433,36 @@ mod tests {
         );
         let light = by_workout(json!({"exercise_history": [row("1", "normal", Value::Null, 9)]}));
         assert!(light.get("heaviest_set").is_none());
+        assert_eq!(light["most_reps_set"]["reps"], 9);
+    }
+
+    #[test]
+    fn a_history_is_newest_first_and_names_the_best_set_without_weight() {
+        let row = |day: u32, kind: &str, seconds: u32, metres: Value| {
+            json!({"workout_id": day.to_string(), "set_type": kind, "duration_seconds": seconds,
+                "workout_start_time": format!("2026-12-{day:02}T10:00:00Z"), "distance_meters": metres})
+        };
+        let plank = by_workout(json!({"exercise_history": [
+            row(3, "normal", 100, Value::Null), row(17, "normal", 60, Value::Null),
+            row(10, "normal", 100, Value::Null), row(11, "warmup", 300, Value::Null),
+        ]}));
+        let order: Vec<_> = plank["exercise_history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|workout| workout["workout_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(order, ["17", "11", "10", "3"]);
+        assert_eq!(
+            plank["longest_set"],
+            json!({"workout_id": "3", "workout_start_time": "2026-12-03T10:00:00Z",
+                "duration_seconds": 100})
+        );
+        let runs = by_workout(json!({"exercise_history": [
+            row(3, "normal", 1500, json!(5000)), row(5, "normal", 1400, json!(5500)),
+        ]}));
+        assert_eq!(runs["farthest_set"]["workout_id"], "5");
+        assert!(runs.get("longest_set").is_none());
     }
 
     #[test]
@@ -2405,7 +2477,8 @@ mod tests {
         let history = by_workout(json!({ "exercise_history": rows }));
         let kept = history["exercise_history"].as_array().unwrap();
         assert_eq!(kept.len(), MAX_HISTORY_WORKOUTS);
-        assert_eq!(kept[0]["workout_id"], "50");
+        assert_eq!(kept[0]["workout_id"], "249");
+        assert_eq!(kept[199]["workout_id"], "50");
         assert_eq!(history["older_workouts"], 50);
         assert!(history["note"].as_str().unwrap().contains("end_date"));
 

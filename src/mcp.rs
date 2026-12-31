@@ -350,7 +350,8 @@ struct RenameWorkoutParams {
     #[serde(default)]
     description: Option<String>,
     /// True hides the workout from followers. Hevy does not show the present setting and every
-    /// change sets it, so ask the user first, unless you know it from this conversation.
+    /// change sets it, so ask the user first, unless you know it from this conversation. If you
+    /// cannot ask, send true and tell them.
     is_private: bool,
 }
 
@@ -365,7 +366,8 @@ struct UpdateSetParams {
     #[serde(flatten)]
     changes: SetChanges,
     /// True hides the workout from followers. Hevy does not show the present setting and every
-    /// change sets it, so ask the user first, unless you know it from this conversation.
+    /// change sets it, so ask the user first, unless you know it from this conversation. If you
+    /// cannot ask, send true and tell them.
     is_private: bool,
 }
 
@@ -548,7 +550,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "List Hevy workouts, newest first, up to 10 per page; use `page` for more, or `from` and `to` for a time span. A workout cannot be deleted here, only in the Hevy app.",
+        description = "List Hevy workouts, newest first, up to 10 per page; use `page` for more, or `from` and `to` for a time span, which then says in `count` how many there were. A workout cannot be deleted here, only in the Hevy app.",
         annotations(
             title = "List workouts",
             read_only_hint = true,
@@ -602,7 +604,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "Create a Hevy workout. Every exercise requires an exercise_template_id returned by the template tools.",
+        description = "Create a Hevy workout. Every exercise requires an exercise_template_id returned by the template tools. It cannot be linked to the routine it was done from.",
         annotations(
             title = "Create workout",
             read_only_hint = false,
@@ -793,7 +795,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "List Hevy routines.",
+        description = "List Hevy routines. Their order in the app is not shown and can be changed only there.",
         annotations(
             title = "List routines",
             read_only_hint = true,
@@ -1054,7 +1056,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "Create a Hevy routine folder.",
+        description = "Create a Hevy routine folder. It can be renamed or deleted only in the Hevy app.",
         annotations(
             title = "Create routine folder",
             read_only_hint = false,
@@ -1188,7 +1190,7 @@ impl HevyMcpService {
     }
 
     #[tool(
-        description = "Get exercise history for one exercise template, grouped by workout. Returns the workouts between start_date and end_date, at most the latest 200; `older_workouts` counts the ones left out. `heaviest_set` is the one with the most weight in that time, without warm-ups; in an assisted exercise the weight is the help. The last 3 months are enough for most questions.",
+        description = "Get exercise history for one exercise template, grouped by workout, newest first. Returns the workouts between start_date and end_date, at most the latest 200; `older_workouts` counts the ones left out. `heaviest_set` is the one with the most weight in that time, without warm-ups; in an assisted exercise the weight is the help. An exercise without weight has `farthest_set`, `longest_set` or `most_reps_set` instead. The last 3 months are enough for most questions.",
         annotations(
             title = "Get exercise history",
             read_only_hint = true,

@@ -6,7 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `get_exercise_history` names the best set of an exercise without weight: `farthest_set`, `longest_set` or `most_reps_set`.
+- `list_workouts` says in `count` how many workouts a time span has.
+
 ### Changed
+
+- `get_exercise_history` gives the workouts newest first. Before, they came in the order Hevy sent them.
+- The tools say what only the Hevy app can do: rename or delete a folder and change the order of routines.
 
 - `create_exercise_template` returns the saved exercise, not only its id.
 - The tools say that a workout can be deleted only in the Hevy app.
