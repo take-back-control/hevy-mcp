@@ -250,7 +250,7 @@ impl HevyClient {
             ("page".to_owned(), page.to_string()),
             ("pageSize".to_owned(), MAX_STANDARD_PAGE_SIZE.to_string()),
         ];
-        let mut answer = self.get_json("v1/workouts", query).await?;
+        let mut answer = self.get_page("v1/workouts", query).await?;
         let pages = answer["page_count"].as_u64().unwrap_or(0);
         match answer["workouts"].take() {
             Value::Array(workouts) => Ok((workouts, pages)),
@@ -630,9 +630,13 @@ impl HevyClient {
             validate_id(id, "exercise_template_id")?;
             query.push(("exercise_template_id".to_owned(), id.to_owned()));
         }
-        self.get_json("v1/pinned_notes", query)
-            .await
-            .map(|value| with_pagination_note(value, note))
+        // With an exercise, it can also be that one that Hevy does not know.
+        let answer = if exercise_template_id.is_some() {
+            self.get_json("v1/pinned_notes", query).await
+        } else {
+            self.get_page("v1/pinned_notes", query).await
+        };
+        answer.map(|value| with_pagination_note(value, note))
     }
 
     pub async fn create_pinned_note(
@@ -2858,6 +2862,12 @@ mod tests {
             .unwrap()
             .with_api_key("test-hevy-key");
         let page = client.list_body_measurements(Some(2), None).await;
+        assert!(
+            page.unwrap_err()
+                .to_string()
+                .contains("there is no such page")
+        );
+        let page = client.list_pinned_notes(None, Some(2), None).await;
         assert!(
             page.unwrap_err()
                 .to_string()
